@@ -1,8 +1,9 @@
 'use strict';
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, Notification, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Notification, shell } = require('electron');
 const { Settings } = require('./monitor/settings.cjs');
 const { Engine } = require('./monitor/engine.cjs');
+const { Recorder } = require('./monitor/recorder.cjs');
 
 const DEV = process.argv.includes('--dev');
 const FORCE_DEMO = process.argv.includes('--demo');
@@ -13,6 +14,8 @@ if (!app.requestSingleInstanceLock()) app.quit();
 let win = null;
 let settings;
 let engine;
+let recorder;
+let quitting = false;
 let lastNotify = 0;
 const pending = [];
 
@@ -77,6 +80,11 @@ function createWindow() {
   } else {
     win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
+  win.on('close', (e) => {
+    if (quitting || !recorder || !(recorder.active || recorder.pending)) return;
+    e.preventDefault();
+    confirmCloseWithRecording();
+  });
   win.on('closed', () => { win = null; });
 }
 
@@ -84,8 +92,10 @@ app.whenReady().then(() => {
   const dir = app.getPath('userData');
   settings = new Settings(dir);
   settings.forceDemo = FORCE_DEMO;
+  recorder = new Recorder(dir, (st) => send('rec:state', st));
   engine = new Engine(settings, dir, {
     onSnapshot: (s) => send('mesh:snapshot', s),
+    onCycle: (c) => recorder.capture(c),
     onEvent: (ev) => { send('mesh:event', ev); notify(ev); },
   });
 
@@ -109,6 +119,15 @@ app.whenReady().then(() => {
     return true;
   });
   ipcMain.handle('app:open-data', () => shell.openPath(dir));
+  ipcMain.handle('rec:state', () => recorder.state());
+  ipcMain.handle('rec:start', () => recorder.start());
+  ipcMain.handle('rec:stop', async () => {
+    await recorder.stop();
+    return promptSave();
+  });
+  ipcMain.handle('rec:save', () => promptSave());
+  ipcMain.handle('rec:discard', () => recorder.discard());
+  ipcMain.handle('app:show-file', (_e, file) => { shell.showItemInFolder(file); return true; });
 
   engine.start();
   createWindow();
@@ -117,6 +136,51 @@ app.whenReady().then(() => {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
+
+/** Native "Save as" for a stopped recording. Cancelling keeps it pending. */
+async function promptSave() {
+  const st = recorder.state();
+  if (!st.pending) return { saved: false, state: st };
+  const res = await dialog.showSaveDialog(win, {
+    title: 'Save connection recording',
+    defaultPath: path.join(app.getPath('documents'), st.pending.defaultName),
+    buttonLabel: 'Save recording',
+    filters: [{ name: 'CSV (comma-separated)', extensions: ['csv'] }],
+    properties: ['showOverwriteConfirmation'],
+  });
+  if (res.canceled || !res.filePath) return { saved: false, state: recorder.state() };
+  try {
+    const out = recorder.save(res.filePath);
+    return { saved: true, ...out, state: recorder.state() };
+  } catch (e) {
+    dialog.showErrorBox('Could not save recording', String(e && e.message ? e.message : e));
+    return { saved: false, error: String(e), state: recorder.state() };
+  }
+}
+
+async function confirmCloseWithRecording() {
+  await recorder.stop();
+  const rows = recorder.state().rows;
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question',
+    title: 'Unsaved recording',
+    message: 'You have an unsaved connection recording.',
+    detail: `${rows.toLocaleString()} rows were captured. Recording has been stopped — save it before closing?`,
+    buttons: ['Save…', 'Discard', 'Cancel'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  });
+  if (response === 2) return;
+  if (response === 0) {
+    const r = await promptSave();
+    if (!r.saved) return;
+  } else {
+    recorder.discard();
+  }
+  quitting = true;
+  if (win) win.close();
+}
 
 /** Dev aid: `electron . --demo --capture=<dir>` screenshots every view, then quits. */
 async function captureViews(dir) {
@@ -138,6 +202,13 @@ async function captureViews(dir) {
   }
   await key('1');
   await wait(1200);
+  await win.webContents.executeJavaScript(`document.querySelector('button[title^="Record every"]')?.click()`);
+  await wait(12000);
+  await shot('recording');
+  await recorder.stop();
+  await wait(800);
+  await shot('recording-pending');
+  recorder.discard();
   await win.webContents.executeJavaScript(`document.querySelector('main button.panel')?.click()`);
   await wait(3500);
   await shot('drawer');

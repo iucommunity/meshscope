@@ -150,6 +150,23 @@ export interface Settings {
   };
 }
 
+export interface RecState {
+  active: boolean;
+  startedAt: number;
+  rows: number;
+  cycles: number;
+  nodes: number;
+  pending: { startedAt: number; stoppedAt: number; rows: number; defaultName: string } | null;
+}
+
+export interface RecSaveResult {
+  saved: boolean;
+  path?: string;
+  rows?: number;
+  error?: string;
+  state: RecState;
+}
+
 export interface MeshApi {
   snapshot(): Promise<Snapshot>;
   events(): Promise<MeshEvent[]>;
@@ -165,6 +182,13 @@ export interface MeshApi {
   openDataDir(): Promise<void>;
   onSnapshot(fn: (s: Snapshot) => void): () => void;
   onEvent(fn: (e: MeshEvent) => void): () => void;
+  recState(): Promise<RecState>;
+  recStart(): Promise<RecState>;
+  recStop(): Promise<RecSaveResult>;
+  recSave(): Promise<RecSaveResult>;
+  recDiscard(): Promise<RecState>;
+  onRecState(fn: (s: RecState) => void): () => void;
+  showFile(file: string): Promise<boolean>;
   platform: string;
 }
 

@@ -24,5 +24,12 @@ contextBridge.exposeInMainWorld('mesh', {
   openDataDir: () => ipcRenderer.invoke('app:open-data'),
   onSnapshot: on('mesh:snapshot'),
   onEvent: on('mesh:event'),
+  recState: () => ipcRenderer.invoke('rec:state'),
+  recStart: () => ipcRenderer.invoke('rec:start'),
+  recStop: () => ipcRenderer.invoke('rec:stop'),
+  recSave: () => ipcRenderer.invoke('rec:save'),
+  recDiscard: () => ipcRenderer.invoke('rec:discard'),
+  onRecState: on('rec:state'),
+  showFile: (file) => ipcRenderer.invoke('app:show-file', file),
   platform: process.platform,
 });

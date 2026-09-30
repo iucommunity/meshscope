@@ -98,6 +98,12 @@ scores. Every threshold can be changed in Settings.
 - **Node detail**: RTT, loss and availability history (15 min to 24 h), the
   radio link, the path to the gate, a live 10-ping link test, and editable
   labels.
+- **Recording**: click **● Record** in the title bar to capture every
+  connection state, one row per mesh point (plus the gate) on every probe
+  cycle. **Stop** opens a Save dialog for the CSV. If you cancel the dialog,
+  the recording stays available to save or discard from the title bar.
+  Closing the app during a recording asks you to save first. See
+  [Recording CSV columns](#recording-csv-columns).
 - **Desktop notifications** when a node drops or recovers while the app is in
   the background.
 - **Ctrl+K** jumps to any node by IP, MAC or name. **Ctrl+1…5** switches views.
@@ -107,6 +113,26 @@ scores. Every threshold can be changed in Settings.
 
 Data (settings, labels, 24 h history, events) is stored in
 `%APPDATA%\MeshScope`. Use **Settings → Data folder** to open it.
+
+## Recording CSV columns
+
+The file is UTF-8 with a BOM, so Excel opens it directly, including Korean
+labels. Rows are written to disk as they're captured, so long recordings don't
+use up memory.
+
+| Column | Meaning |
+|---|---|
+| `timestamp`, `epoch_ms`, `cycle` | When the probe cycle ran (local time and Unix ms) and its sequence number |
+| `role` | `gate` or `point` |
+| `ip`, `mac`, `name`, `group` | Identity. `group` is the IP range the node falls in |
+| `status`, `reachable` | Online / degraded / unstable / offline, and whether this probe got any reply (1/0) |
+| `echo_sent`, `echo_received`, `probe_loss_pct` | This probe's raw echo counts and loss |
+| `rtt_avg_ms`, `rtt_min_ms`, `rtt_max_ms`, `jitter_ms` | This probe's round-trip times |
+| `loss_1min_pct`, `uptime_1h_pct`, `drops_1h`, `score` | Rolling health figures at that moment |
+| `rssi_dbm`, `tx_rate_mbps`, `rx_rate_mbps` | Radio telemetry (only with gate SSH enabled) |
+| `hops`, `via_ip` | Hops to the gate, and the next hop toward it |
+| `reasons` | Why the node isn't online (e.g. `Weak signal -83 dBm`) |
+| `event` | Any state change that happened in this cycle (e.g. `Stopped responding — link lost`) |
 
 ## Project layout
 
@@ -120,6 +146,7 @@ electron/
     gate.cjs            SSH telemetry from the gate (iw / dnsmasq parsers)
     simulator.cjs       the demo mesh
     settings.cjs        settings file + CIDR helpers
+    recorder.cjs        connection-state recording to CSV
 src/
   views/                Overview, Topology, Nodes, Events, Settings
   components/           cards, charts, drawer, shell, primitives

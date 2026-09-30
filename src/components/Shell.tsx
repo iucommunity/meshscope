@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Bell, LayoutDashboard, Moon, Network, Search, Settings as SettingsIcon, Sun, Table2, X, CornerDownLeft, FlaskConical } from 'lucide-react';
 import { useMesh, type View } from '../hooks/useMesh';
 import { Logo } from './Art';
+import { RecordControl } from './RecordControl';
 import { Kbd, StatusDot, spring } from './ui';
 import { SEVERITY, STATUS } from '../lib/status';
 import { ago, fmtMs, nodeName } from '../lib/format';
@@ -64,6 +65,7 @@ export function TitleBar() {
       </button>
 
       <div className="no-drag flex items-center gap-2">
+        <RecordControl />
         {snap?.demo && (
           <span className="inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold text-[#9085e9] shadow-[inset_0_0_0_1px_rgba(144,133,233,.35)]" style={{ background: 'rgba(144,133,233,.12)' }}>
             <FlaskConical size={12} /> Demo mesh

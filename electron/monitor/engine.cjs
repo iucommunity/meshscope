@@ -263,10 +263,23 @@ class Engine {
     ]);
     if (!this.running) return;
     const now = Date.now();
+    this.cycleEvents = [];
     this.updateGate(gateRes, now);
     list.forEach((n, i) => { if (this.nodes.has(n.mac)) this.apply(n, results[i], now); });
     this.resolveTopology();
     this.cycle++;
+    const events = this.cycleEvents;
+    this.cycleEvents = null;
+    if (this.hooks.onCycle) {
+      this.hooks.onCycle({
+        ts: now,
+        cycle: this.cycle,
+        gate: { ...this.gate, result: gateRes },
+        rows: list.map((n, i) => ({ node: n, result: results[i] })).filter((r) => this.nodes.has(r.node.mac)),
+        events,
+        nodes: this.nodes,
+      });
+    }
     this.push();
   }
 
@@ -409,6 +422,7 @@ class Engine {
     const ev = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, ts: Date.now(), mac, ip, name, kind, message, severity };
     this.events.unshift(ev);
     if (this.events.length > MAX_EVENTS) this.events.length = MAX_EVENTS;
+    if (this.cycleEvents) this.cycleEvents.push(ev);
     this.hooks.onEvent(ev);
   }
 
