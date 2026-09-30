@@ -79,6 +79,8 @@ class MeshMonitor {
     this.warnings = [];
     this.timer = null;
     this.connectedAt = null;
+    this.discovery = [];
+    this.infoDenied = false;
     this.gen = (this.gen || 0) + 1;
   }
 
@@ -148,38 +150,176 @@ class MeshMonitor {
     }, delay);
   }
 
-  /** Find the 802.11s interface running the requested mesh ID and check the passphrase. */
+  /**
+   * Find the 802.11s mesh interface. Its name differs across hardware and
+   * firmware (HT-H7608 V2.0: wlan0, V1.1: mesh0, newer OpenWrt: phyN-mesh0…)
+   * and a LuCI login is refused some discovery calls (notably iwinfo.devices),
+   * so candidates are gathered from every source the login may read, most
+   * reliable first, then each one is verified live on the gate:
+   *
+   *   1. the name typed in "Mesh interface" (manual override)
+   *   2. luci-rpc.getWirelessDevices — what LuCI's Wireless page uses
+   *   3. the uci wireless config (`option ifname`)
+   *   4. iwinfo.devices / luci-rpc.getNetworkDevices — kernel interface lists
+   *   5. well-known mesh interface names, probed one by one
+   */
+  async discoverMesh() {
+    const c = this.client;
+    const trail = [];
+    this.discovery = trail;
+    this.infoDenied = false;
+    const cands = new Map();           // ifname -> candidate
+    const configured = [];              // mesh wifi-iface configs (with or without ifname)
+    const add = (device, source, extra = {}) => {
+      if (!device || typeof device !== 'string') return;
+      let x = cands.get(device);
+      if (!x) cands.set(device, (x = { device, sources: [], config: {}, radioConfig: {}, info: {}, up: true }));
+      if (!x.sources.includes(source)) x.sources.push(source);
+      if (extra.config && !Object.keys(x.config).length) x.config = extra.config;
+      if (extra.radioConfig && !Object.keys(x.radioConfig).length) x.radioConfig = extra.radioConfig;
+      if (extra.info && extra.info.mode && !x.info.mode) x.info = extra.info;
+      if (extra.up === false) x.up = false;
+    };
+    const note = (step, result) => trail.push({ step, result });
+
+    const manual = String(this.conn.iface || '').trim();
+    if (manual) add(manual, 'manual');
+
+    const wd = await c.tryCall('luci-rpc', 'getWirelessDevices');
+    note('luci-rpc.getWirelessDevices', wd ? 'read' : 'not allowed');
+    for (const radio of Object.values(wd || {})) {
+      for (const iface of (radio && radio.interfaces) || []) {
+        const cfg = iface.config || {};
+        const entry = { config: cfg, radioConfig: radio.config || {}, info: iface.iwinfo || {}, up: radio.up !== false && !cfg.disabled };
+        if (cfg.mode === 'mesh') configured.push({ ...entry, ifname: iface.ifname || cfg.ifname || null });
+        add(iface.ifname, 'luci', entry);
+      }
+    }
+
+    const uci = await c.tryCall('uci', 'get', { config: 'wireless' });
+    note('uci.get wireless', uci ? 'read' : 'not allowed');
+    for (const v of Object.values((uci && uci.values) || {})) {
+      if (v['.type'] !== 'wifi-iface') continue;
+      const entry = { config: v, radioConfig: uci.values[v.device] || {}, up: v.disabled !== '1' };
+      if (v.mode === 'mesh' && !configured.some((m) => m.config.mesh_id === v.mesh_id && (m.ifname || null) === (v.ifname || m.ifname || null))) {
+        configured.push({ ...entry, ifname: v.ifname || null });
+      }
+      add(v.ifname, 'config', entry);
+    }
+
+    const devs = await c.tryCall('iwinfo', 'devices');
+    note('iwinfo.devices', devs ? 'read' : 'not allowed');
+    for (const d of (devs && devs.devices) || []) add(d, 'iwinfo');
+
+    const nd = await c.tryCall('luci-rpc', 'getNetworkDevices');
+    note('luci-rpc.getNetworkDevices', nd ? 'read' : 'not allowed');
+    for (const [name, d] of Object.entries(nd || {})) {
+      if ((d && (d.wireless || d.devtype === 'wlan')) || WIFI_NAME.test(name)) add(name, 'netdev');
+    }
+
+    // Verify candidates live; probe well-known names only if still needed.
+    const meshes = [];
+    const seen = new Map();             // ifname -> verdict
+    const verify = async (x) => {
+      const v = await this.verifyInterface(x, configured);
+      seen.set(x.device, v);
+      note(`check ${x.device} (${x.sources.join(', ')})`, v.reason);
+      if (v.mesh) meshes.push({ ...x, ...v });
+    };
+    for (const x of [...cands.values()]) await verify(x);
+    const wanted = String(this.conn.meshId || '').trim();
+    const satisfied = () => meshes.length > 0 && (!wanted || meshes.some((m) => m.ssid === wanted));
+    if (!satisfied()) {
+      for (const name of COMMON_MESH_NAMES) {
+        if (cands.has(name)) continue;
+        add(name, 'probe');
+        await verify(cands.get(name));
+        if (satisfied()) break;
+      }
+    }
+    return { meshes, configured, seen };
+  }
+
+  /**
+   * Is `x` a live 802.11s interface? Uses iwinfo.info (mode "Mesh Point") when
+   * the login may call it; otherwise a mesh config for that name plus a working
+   * station list. Missing interfaces and refusals never throw — only network
+   * and login failures do.
+   */
+  async verifyInterface(x, configured) {
+    const c = this.client;
+    let info = x.info && x.info.mode ? x.info : null;
+    if (!info && !this.infoDenied) {
+      try {
+        info = await c.call('iwinfo', 'info', { device: x.device });
+      } catch (e) {
+        if (e.kind === 'network' || e.kind === 'auth') throw e;
+        if (e.kind === 'denied') this.infoDenied = true;
+        else return { mesh: false, reason: 'no such interface' };
+      }
+    }
+    const cfg = (x.config && x.config.mode === 'mesh' ? x.config : null)
+      || (configured.find((m) => m.ifname === x.device) || {}).config
+      || null;
+    if (info && info.mode) {
+      if (!/mesh/i.test(info.mode)) return { mesh: false, reason: `${info.mode} mode` };
+      const ssid = info.ssid || (cfg && cfg.mesh_id) || null;
+      return { mesh: true, ssid, info, cfg, reason: `mesh “${ssid ?? '?'}”` };
+    }
+    // No live info allowed: decide from the station list. Mesh peers carry
+    // 802.11s peer-link fields ("mesh plink", "mesh llid"); AP clients never do.
+    let stations;
+    try {
+      stations = ((await c.call('iwinfo', 'assoclist', { device: x.device })) || {}).results || [];
+    } catch (e) {
+      if (e.kind === 'network' || e.kind === 'auth') throw e;
+      return { mesh: false, reason: e.kind === 'denied' ? 'station list refused' : 'no such interface' };
+    }
+    const meshPeers = stations.some((st) => 'mesh plink' in st || 'mesh llid' in st);
+    const apClients = stations.length > 0 && !meshPeers;
+    if (apClients) return { mesh: false, reason: 'has non-mesh clients (access point)' };
+    const unnamed = configured.filter((m) => !m.ifname);
+    const guessable = !x.sources.includes('luci') && !x.sources.includes('config');
+    const meshCfg = cfg || (guessable && unnamed.length === 1 ? unnamed[0].config : null) || (guessable && configured.length === 1 ? configured[0].config : null);
+    const byName = /mesh/i.test(x.device);
+    if (!meshCfg && !meshPeers && !byName && !x.sources.includes('manual')) {
+      return { mesh: false, reason: stations.length ? 'not a mesh interface' : 'no peers, not configured as mesh' };
+    }
+    const ssid = (meshCfg && meshCfg.mesh_id) || String(this.conn.meshId || '').trim() || null;
+    return { mesh: true, ssid, info: {}, cfg: meshCfg, reason: `mesh “${ssid ?? '?'}” (from config)` };
+  }
+
+  /** Find the mesh interface for the requested mesh ID and check the passphrase. */
   async identify() {
     const c = this.client;
-    // iwinfo.devices is not granted to LuCI logins, so query the HaLow mesh interface directly.
-    // iwinfo.info returns a single object — wrap it so the checks below can treat it as a list.
-    const infos = [{ ...((await c.call('iwinfo', 'info', { device: 'wlan0' })) || {}), device: 'wlan0' }];
-    const meshes = infos.filter((x) => /mesh/i.test(x.mode || ''));
-    if (!meshes.length) {
-      const modes = infos.map((x) => `${x.device}: ${x.mode || '?'}`).join(', ');
-      throw new Error(`No 802.11s mesh interface on this gate (found ${modes}). Is it configured as Mesh Gate?`);
-    }
+    const { meshes, configured, seen } = await this.discoverMesh();
     const wanted = String(this.conn.meshId || '').trim();
+    const tried = [...seen.entries()].map(([d, v]) => `${d} (${v.reason})`).join(', ');
+    if (!meshes.length) {
+      const down = configured.find((m) => !m.up);
+      if (down) throw new Error(`Mesh “${down.config.mesh_id || '?'}” is configured on the gate but disabled.`);
+      throw new Error(
+        `No running 802.11s mesh interface found on this gate. Checked: ${tried || 'nothing (no interface information allowed)'}. ` +
+        'If your gate uses another name, enter it under Gate login & polling → Mesh interface.',
+      );
+    }
     const pick = wanted ? meshes.find((m) => m.ssid === wanted) : meshes[0];
     if (!pick) {
-      throw new Error(`Mesh ID “${wanted}” is not running on this gate. It runs: ${meshes.map((m) => `“${m.ssid}”`).join(', ')}`);
+      throw new Error(`Mesh ID “${wanted}” is not running on this gate. It runs: ${[...new Set(meshes.map((m) => `“${m.ssid ?? '?'}” on ${m.device}`))].join(', ')}`);
     }
     this.device = pick.device;
-    const info = pick;
+    const info = { ...pick.info, ssid: pick.ssid };
+    const cfgEntry = configured.find((m) => m.config === pick.cfg)
+      || configured.find((m) => m.ifname === pick.device)
+      || configured.find((m) => m.config.mesh_id === pick.ssid);
+    pick.config = pick.cfg || (cfgEntry && cfgEntry.config) || {};
+    if (!Object.keys(pick.radioConfig || {}).length) pick.radioConfig = (cfgEntry && cfgEntry.radioConfig) || {};
 
     // Passphrase check against the gate's wireless config (read-only).
     let keyCheck = 'not-entered';
-    let bw = null;
-    const uci = await c.tryCall('uci', 'get', { config: 'wireless' });
-    if (uci && uci.values) {
-      const ifaces = Object.values(uci.values);
-      const iface = ifaces.find((v) => v['.type'] === 'wifi-iface' && v.mode === 'mesh' && v.mesh_id === info.ssid);
-      if (iface) {
-        const radio = uci.values[iface.device];
-        if (radio && radio.bw) bw = Number(radio.bw) || null;
-        if (this.conn.meshKey) keyCheck = iface.key === undefined ? 'unverified' : iface.key === this.conn.meshKey ? 'match' : 'mismatch';
-      } else if (this.conn.meshKey) keyCheck = 'unverified';
-    } else if (this.conn.meshKey) keyCheck = 'unverified';
+    const bw = Number(pick.radioConfig.bw) || null;
+    const key = pick.config.key;
+    if (this.conn.meshKey) keyCheck = key === undefined ? 'unverified' : key === this.conn.meshKey ? 'match' : 'mismatch';
     if (keyCheck === 'mismatch') this.warnings.push(`The passphrase you entered does not match mesh “${info.ssid}” on this gate`);
 
     const board = (await c.tryCall('system', 'board')) || {};
@@ -193,12 +333,12 @@ class MeshMonitor {
       device: pick.device,
       meshId: info.ssid,
       bssid: info.bssid ? normMac(info.bssid) : null,
-      channel: info.channel ?? null,
+      channel: info.channel ?? (Number(pick.radioConfig.channel) || null),
       frequency: isNum(info.frequency) ? info.frequency + (isNum(info.frequency_offset) ? info.frequency_offset / 1000 : 0) : null,
       bandwidth: bw,
       txpower: info.txpower ?? null,
       noise: isNum(info.noise) && info.noise < 0 ? info.noise : null,
-      encryption: info.encryption && info.encryption.description ? info.encryption.description : null,
+      encryption: info.encryption && info.encryption.description ? info.encryption.description : pick.config.encryption || null,
       keyCheck,
       uptime: null,
       load: null,
@@ -212,15 +352,24 @@ class MeshMonitor {
     const c = this.client;
     const now = Date.now();
     const slow = first || this.polls % SLOW_EVERY === 0;
-    const [info, assoc, extra] = await Promise.all([
-      c.call('iwinfo', 'info', { "device": "wlan0" }),
-      c.call('iwinfo', 'assoclist', { "device": "wlan0" }),
+    const [info, assoc] = await Promise.all([
+      c.tryCall('iwinfo', 'info', { device: this.device }),
+      c.call('iwinfo', 'assoclist', { device: this.device }).catch((e) => {
+        if (e.kind === 'denied') {
+          throw new Error('The gate refused to share its mesh station list with this login (iwinfo.assoclist). Use the same admin login as the gate’s web page.');
+        }
+        throw e;
+      }),
       slow ? this.pollSlow() : Promise.resolve(null),
     ]);
     if (!this.client) return;   // disconnected meanwhile
-    if (isNum(info.noise) && info.noise < 0) this.gate.noise = info.noise;
-    if (info.ssid && info.ssid !== this.gate.meshId) throw new Error(`Gate interface now runs mesh “${info.ssid}”`);
-    void extra;
+    if (info && isNum(info.noise) && info.noise < 0) this.gate.noise = info.noise;
+    if (info && info.ssid && info.ssid !== this.gate.meshId) throw new Error(`Gate interface now runs mesh “${info.ssid}”`);
+    if (!(info && isNum(info.noise) && info.noise < 0)) {
+      // No live radio info allowed: the noise floor is the median of what stations report.
+      const n = (assoc.results || []).map((st) => st.noise).filter((v) => isNum(v) && v < 0).sort((a, b) => a - b);
+      if (n.length) this.gate.noise = n[Math.floor(n.length / 2)];
+    }
 
     const seen = new Set();
     const cycleEvents = [];
@@ -523,7 +672,7 @@ class MeshMonitor {
       ts: Date.now(),
       status: this.status,
       error: this.error,
-      conn: this.conn ? { address: this.conn.address, meshId: this.conn.meshId, pollSec: this.conn.pollSec } : null,
+      conn: this.conn ? { address: this.conn.address, meshId: this.conn.meshId, iface: this.conn.iface || '', pollSec: this.conn.pollSec } : null,
       gate: this.gate,
       polls: this.polls,
       lastPoll: this.lastPoll,
@@ -535,14 +684,35 @@ class MeshMonitor {
 
   push() { this.hooks.onState(this.state()); }
 
-  diagnostics() {
+  /** Ask the gate which of the functions MeshScope uses this login may call. */
+  async permissions() {
     const c = this.client;
+    if (!c || !c.session) return null;
+    const out = [];
+    for (const key of PROBED) {
+      const [object, fn] = key.split('.');
+      let access = null;
+      try {
+        const r = await c.call('session', 'access', { ubus_rpc_session: c.session, scope: 'ubus', object, function: fn });
+        access = r && typeof r.access === 'boolean' ? r.access : null;
+      } catch { /* the gate may not answer access queries */ }
+      out.push({ call: key, access, role: PROBE_ROLE[key] });
+    }
+    return out;
+  }
+
+  async diagnostics() {
+    const c = this.client;
+    let permissions = null;
+    try { permissions = await this.permissions(); } catch { /* best effort */ }
     return {
       status: this.status,
       error: this.error,
       base: c ? c.base : null,
       device: this.device,
       unavailable: c ? [...c.unavailable] : [],
+      discovery: this.discovery || [],
+      permissions,
       log: c ? c.log.slice().reverse() : [],
     };
   }
@@ -574,6 +744,24 @@ class MeshMonitor {
 
   clearEvents() { this.events = []; }
 }
+
+const PROBE_ROLE = {
+  'luci-rpc.getWirelessDevices': 'find the mesh interface',
+  'iwinfo.assoclist': 'mesh point link stats (required)',
+  'iwinfo.info': 'live channel / noise floor',
+  'iwinfo.devices': 'fallback interface list',
+  'luci-rpc.getDHCPLeases': 'mesh point IPs',
+  'luci-rpc.getHostHints': 'mesh point IPs / names',
+  'uci.get': 'passphrase check',
+  'file.exec': 'relayed points (mesh paths)',
+  'system.board': 'gate model / firmware',
+  'system.info': 'gate uptime / load',
+};
+const PROBED = Object.keys(PROBE_ROLE);
+
+/** Names HaLow gates use for the 802.11s interface, most common first. */
+const COMMON_MESH_NAMES = ['mesh0', 'wlan0', 'mesh1', 'wlan1', 'phy0-mesh0', 'phy1-mesh0', 'phy2-mesh0', 'wlan2', 'halow0', 'ah0', 'morse0', 'wlan0-1', 'wlan1-1', 'mesh2'];
+const WIFI_NAME = /^(wlan|mesh|phy\d|ah\d|halow|morse)/i;
 
 const RANK = { lost: 0, poor: 1, fair: 2, good: 3, excellent: 4, relayed: 3 };
 function rank(s) { return RANK[s] ?? 3; }

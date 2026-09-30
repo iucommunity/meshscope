@@ -93,7 +93,7 @@ export function ConnectPanel() {
         <button type="button" onClick={() => setAdvanced(!advanced)} className="flex items-center gap-1.5 text-[11px] font-medium text-ink-3 hover:text-ink-2">
           <motion.span animate={{ rotate: advanced ? 0 : -90 }}><ChevronDown size={13} /></motion.span>
           Gate login & polling
-          <span className="mono ml-1 font-normal">{form.username} · every {form.pollSec}s</span>
+          <span className="mono ml-1 font-normal">{form.username} · {form.iface?.trim() || 'auto'} · every {form.pollSec}s</span>
         </button>
         <AnimatePresence initial={false}>
           {advanced && (
@@ -106,6 +106,15 @@ export function ConnectPanel() {
                   <Secret value={form.password} disabled={live} onChange={(v) => set({ password: v })} />
                 </Field>
               </div>
+              <Field label="Mesh interface" hint="blank = find automatically">
+                <input
+                  className="field mono disabled:opacity-60"
+                  value={form.iface ?? ''}
+                  disabled={live}
+                  onChange={(e) => set({ iface: e.target.value.trim() })}
+                  placeholder="auto (e.g. mesh0, wlan0, phy1-mesh0)"
+                />
+              </Field>
               <Field label="Poll interval">
                 <Segmented
                   id="poll"

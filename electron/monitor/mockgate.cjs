@@ -7,6 +7,8 @@
  * Mesh ID "HaLowMesh", passphrase "halow1234", admin root / heltec.org.
  */
 const MESH_ID = 'HaLowMesh';
+// Functions a LuCI admin session is not granted (see rpcd acl.d); the real HT-H7608 refuses these too.
+const DENIED = new Set(['iwinfo.devices']);
 const MESH_KEY = 'halow1234';
 const GATE_MAC = '9c:65:f9:10:00:01';
 
@@ -39,8 +41,21 @@ function rng(seed) {
   };
 }
 
+function notFound() {
+  const { UbusError } = require('./ubus.cjs');
+  return new UbusError('Not found', 4, 'rpc');
+}
+
 class MockGate {
-  constructor({ username, password } = {}) {
+  /**
+   * `meshIf` is the kernel name of the mesh interface (V2.0 firmware: wlan0,
+   * V1.1: mesh0). `ifnameInConfig: false` leaves it out of the wireless config,
+   * like firmware that lets netifd pick the name.
+   */
+  constructor({ username, password, meshIf = 'wlan0', apIf = 'phy0-ap0', ifnameInConfig = true } = {}) {
+    this.meshIf = meshIf;
+    this.apIf = apIf;
+    this.ifnameInConfig = ifnameInConfig;
     this.base = 'demo://simulated-gate';
     this.username = username;
     this.password = password;
@@ -78,6 +93,7 @@ class MockGate {
   }
 
   remember(call, args, reply) {
+    if (call === 'session.access') return;
     this.log.push({ ts: Date.now(), ms: 2 + Math.round(this.rand() * 20), call, args, reply: { jsonrpc: '2.0', result: [0, reply] } });
     if (this.log.length > 40) this.log.shift();
   }
@@ -87,14 +103,31 @@ class MockGate {
       const { UbusError } = require('./ubus.cjs');
       throw new UbusError('Gate rejected the admin username or password (demo: root / heltec.org)', 6, 'auth');
     }
+    this.session = 'demo';
     return { ubus_rpc_session: 'demo' };
   }
 
-  async tryCall(object, method, args) { return this.call(object, method, args); }
+  async tryCall(object, method, args) {
+    const key = `${object}.${method}`;
+    if (this.unavailable.has(key)) return null;
+    try {
+      return await this.call(object, method, args);
+    } catch (e) {
+      this.unavailable.add(key);
+      return null;
+    }
+  }
 
   async call(object, method, args = {}) {
     await new Promise((r) => setTimeout(r, 15 + this.rand() * 40));
-    const reply = this.answer(`${object}.${method}`, args);
+    const key = `${object}.${method}`;
+    // Like real LuCI: a root login is still limited to what the rpcd ACLs grant.
+    if (DENIED.has(key)) {
+      this.log.push({ ts: Date.now(), ms: 3, call: key, args, reply: { jsonrpc: '2.0', error: { code: -32002, message: 'Access denied' } } });
+      const { UbusError } = require('./ubus.cjs');
+      throw new UbusError('Access denied', -32002, 'denied');
+    }
+    const reply = this.answer(key, args);
     this.remember(`${object}.${method}`, args, reply);
     return reply;
   }
@@ -111,9 +144,34 @@ class MockGate {
       case 'system.info':
         return { localtime: Math.floor(t), uptime: Math.floor(t - this.t0) + 86400 * 3 + 5000, load: [9000, 7200, 6100], memory: { total: 134217728, free: 52428800, shared: 1048576, buffered: 4194304 } };
       case 'iwinfo.devices':
-        return { devices: ['wlan0', 'phy0-ap0'] };
+        return { devices: [this.meshIf, this.apIf] };
+      case 'luci-rpc.getNetworkDevices':
+        return Object.fromEntries(['lo', 'eth0', 'br-lan', this.apIf, this.meshIf].map((n) => [n, { name: n, up: true, wireless: n === this.apIf || n === this.meshIf }]));
+      case 'session.access':
+        return { access: !DENIED.has(`${args.object}.${args.function}`) };
+      case 'luci-rpc.getWirelessDevices':
+        return {
+          radio1: {
+            up: true, pending: false, autostart: true, disabled: false, retry_setup_failed: false,
+            config: { type: 'morse', channel: '28', bw: '4', country: 'US' },
+            interfaces: [{
+              section: 'mesh0', ifname: this.meshIf, vlans: [], stations: [],
+              config: { mode: 'mesh', mesh_id: MESH_ID, encryption: 'sae', key: MESH_KEY, network: ['lan'], mesh_fwding: '1' },
+              iwinfo: this.answer('iwinfo.info', { device: this.meshIf }),
+            }],
+          },
+          radio0: {
+            up: true, pending: false, autostart: true, disabled: false, retry_setup_failed: false,
+            config: { type: 'mac80211', channel: '6', htmode: 'HT20', country: 'US' },
+            interfaces: [{
+              section: 'ap2g', ifname: this.apIf, vlans: [], stations: [],
+              config: { mode: 'ap', ssid: 'HT-H7608-2G', encryption: 'psk2', key: 'heltec.org', network: ['lan'] },
+              iwinfo: this.answer('iwinfo.info', { device: this.apIf }),
+            }],
+          },
+        };
       case 'iwinfo.info':
-        if (args.device === 'wlan0') {
+        if (args.device === this.meshIf) {
           return {
             phy: 'phy1', ssid: MESH_ID, bssid: GATE_MAC.toUpperCase(), country: 'US', mode: 'Mesh Point',
             channel: 28, center_chan1: 28, frequency: 916, frequency_offset: 500, txpower: 27, quality: 70, quality_max: 70,
@@ -122,9 +180,11 @@ class MockGate {
             htmodes: ['S1G'], hwmodes: ['ah'], hwmode: 'ah', htmode: 'S1G', hardware: { name: 'Morse Micro MM6108' },
           };
         }
+        if (args.device !== this.apIf) throw notFound();
         return { phy: 'phy0', ssid: 'HT-H7608-2G', mode: 'Master', channel: 6, frequency: 2437, txpower: 20, hwmodes: ['b', 'g', 'n'], htmode: 'HT20' };
       case 'iwinfo.assoclist': {
-        if (args.device !== 'wlan0') return { results: [] };
+        if (args.device === this.apIf) return { results: [] };
+        if (args.device !== this.meshIf) throw notFound();
         const results = [];
         for (const p of this.peers) {
           if (p.via !== null || this.down(p, t)) continue;
@@ -147,7 +207,7 @@ class MockGate {
           return {
             values: {
               radio1: { '.type': 'wifi-device', '.name': 'radio1', type: 'morse', channel: '28', bw: '4', country: 'US' },
-              mesh0: { '.type': 'wifi-iface', '.name': 'mesh0', device: 'radio1', mode: 'mesh', mesh_id: MESH_ID, encryption: 'sae', key: MESH_KEY, network: 'lan', ifname: 'wlan0', mesh_fwding: '1', mesh_rssi_threshold: '-85' },
+              mesh0: { '.type': 'wifi-iface', '.name': 'mesh0', device: 'radio1', mode: 'mesh', mesh_id: MESH_ID, encryption: 'sae', key: MESH_KEY, network: 'lan', ifname: this.meshIf, mesh_fwding: '1', mesh_rssi_threshold: '-85', ...(this.ifnameInConfig ? {} : { ifname: undefined }) },
               ap2g: { '.type': 'wifi-iface', '.name': 'ap2g', device: 'radio0', mode: 'ap', ssid: 'HT-H7608-2G', encryption: 'psk2', key: 'heltec.org' },
             },
           };
@@ -197,7 +257,7 @@ class MockGate {
       if (this.down(p, t)) continue;
       const hop = p.via === null ? p : this.peers[p.via];
       const hops = p.via === null ? 1 : 2;
-      lines.push(`${p.mac} ${hop.mac} wlan0\t${100 + p.i}\t${Math.round(400 + (-p.rssi - 50) * 60) * hops}\t0\t${3000 + p.i * 10}\t0\t0\t0x15\t${hops}\t0`);
+      lines.push(`${p.mac} ${hop.mac} ${this.meshIf}\t${100 + p.i}\t${Math.round(400 + (-p.rssi - 50) * 60) * hops}\t0\t${3000 + p.i * 10}\t0\t0\t0x15\t${hops}\t0`);
     }
     return lines.join('\n') + '\n';
   }

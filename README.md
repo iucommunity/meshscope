@@ -72,13 +72,35 @@ connection: `npm ci --offline && npm run dist`.
      configuration and tells you whether it matches. **It never changes
      anything on the gate.**
    - **Gate login & polling**: the admin login of the gate's web page (Heltec
-     default `root` / `heltec.org`) and how often to poll (1–10 s).
+     default `root` / `heltec.org`), how often to poll (1–10 s), and
+     optionally the **Mesh interface** name. Leave that blank; MeshScope
+     finds it automatically.
 3. Click **Connect**. Successful connections are saved under **Recent gates**.
    Passwords are encrypted with Windows' built-in encryption (DPAPI) before
    they're saved.
 
 Type `demo` as the address to try everything against a simulated gate: mesh ID
 `HaLowMesh`, passphrase `halow1234`.
+
+### Finding the mesh interface
+
+Different hardware and firmware name the mesh interface differently. The
+HT-H7608 V2.0 uses `wlan0`, V1.1 uses `mesh0`, and newer OpenWrt uses names
+like `phy1-mesh0`. MeshScope never assumes a name. It gathers candidates from
+every source the login is allowed to read, in this order:
+
+1. the **Mesh interface** field, if you filled it in
+2. `luci-rpc getWirelessDevices`, what LuCI's own Wireless page uses
+3. the wireless config (`uci`), where `option ifname` names the interface
+4. the kernel's interface lists (`iwinfo devices`, `luci-rpc getNetworkDevices`)
+5. well-known names, probed one by one (`mesh0`, `wlan0`, `phy*-mesh0`, …)
+
+It then checks each candidate on the gate. The interface must report *Mesh
+Point* mode and run the requested mesh ID. If the gate won't report the
+mode, MeshScope checks the station list instead: mesh peers carry 802.11s
+peer-link fields, which access-point clients never have. **Diagnostics → Mesh
+interface discovery** shows each source and candidate, and why it was
+accepted or rejected.
 
 ### How it reads the gate
 
@@ -87,7 +109,8 @@ same web API (`/ubus`) the browser page uses, then reads:
 
 | Data | Source on the gate |
 |---|---|
-| Mesh interface, mesh ID, channel, frequency, TX power, noise floor | `iwinfo info` |
+| Mesh interface, mesh ID, channel, config | `luci-rpc getWirelessDevices` (the call LuCI's own Wireless page uses), with `iwinfo devices` as a fallback |
+| Live channel, frequency, TX power, noise floor | `iwinfo info`, if the login is allowed it |
 | Per-peer signal, noise, TX/RX rate, MCS, bandwidth, packets, retries, failures, inactive and connected time, peer-link state | `iwinfo assoclist` |
 | Mesh point IP addresses and hostnames | `luci-rpc getDHCPLeases` / `getHostHints` |
 | Relayed (multi-hop) mesh points and path metrics | `iw dev <mesh> mpath dump`, if the gate allows it |
@@ -180,7 +203,15 @@ src/
 
 ## Troubleshooting
 
-- **"Cannot reach …"**: this PC can't reach the gate. Check that the gate's web
+- **"Access denied" / "did not let this login read …"**: logging in as `root`
+  doesn't unlock every API function. OpenWrt only allows what LuCI's
+  permission files grant. MeshScope uses only calls LuCI's own pages use.
+  **Diagnostics** lists which calls this login may make, so you can see
+  exactly what's refused.
+- **"No running 802.11s mesh interface found"**: the error lists every
+  interface checked. If yours has an unusual name, enter it under
+  **Gate login & polling → Mesh interface**.
+- **"Cannot reach …": this PC can't reach the gate. Check that the gate's web
   page opens in a browser.
 - **"Gate rejected the admin username or password"**: use the same login as
   the gate's web page.

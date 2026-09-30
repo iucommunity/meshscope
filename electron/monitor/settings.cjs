@@ -13,6 +13,7 @@ const DEFAULT_CONN = {
   meshKey: '',
   username: 'root',
   password: 'heltec.org',
+  iface: '',          // mesh interface; blank = discover automatically
   pollSec: 3,
 };
 

@@ -85,7 +85,7 @@ export interface MeshState {
   ts: number;
   status: ConnStatus;
   error: string | null;
-  conn: { address: string; meshId: string; pollSec: number } | null;
+  conn: { address: string; meshId: string; iface: string; pollSec: number } | null;
   gate: Gate | null;
   polls: number;
   lastPoll: number;
@@ -127,6 +127,7 @@ export interface Conn {
   meshKey: string;
   username: string;
   password: string;
+  iface?: string;
   pollSec: number;
 }
 
@@ -146,6 +147,8 @@ export interface Diagnostics {
   base: string | null;
   device: string | null;
   unavailable: string[];
+  discovery: { step: string; result: string }[];
+  permissions: { call: string; access: boolean | null; role: string }[] | null;
   log: { ts: number; ms: number; call: string; args: unknown; reply: unknown }[];
 }
 

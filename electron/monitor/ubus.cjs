@@ -90,6 +90,7 @@ class UbusClient {
   }
 
   remember(object, method, args, reply, t0) {
+    if (object === 'session' && method === 'access') return;   // permission probes are shown separately
     const safeArgs = object === 'session' ? { ...args, password: '••••' } : args;
     this.log.push({ ts: t0, ms: Date.now() - t0, call: `${object}.${method}`, args: safeArgs, reply });
     if (this.log.length > 40) this.log.shift();
