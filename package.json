@@ -2,7 +2,7 @@
   "name": "meshscope",
   "productName": "MeshScope",
   "version": "1.0.0",
-  "description": "Wi-Fi HaLow mesh monitor for HT-H7608 mesh networks",
+  "description": "Wi-Fi HaLow mesh link monitor for HT-H7608 mesh gates",
   "main": "electron/main.cjs",
   "author": "MeshScope",
   "license": "MIT",

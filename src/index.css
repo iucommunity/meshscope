@@ -22,6 +22,8 @@
   --accent: #3987e5;
   --accent-2: #5aa2f0;
   --accent-soft: rgba(57, 135, 229, 0.14);
+  --series-1: #3987e5;
+  --series-2: #d95926;
   --good: #0ca30c;
   --good-ink: #2fc02f;
   --warn: #fab219;
@@ -48,6 +50,8 @@
   --accent: #2a78d6;
   --accent-2: #256abf;
   --accent-soft: rgba(42, 120, 214, 0.1);
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
   --good: #0ca30c;
   --good-ink: #006300;
   --warn: #fab219;

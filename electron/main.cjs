@@ -1,19 +1,19 @@
 'use strict';
 const path = require('node:path');
-const { app, BrowserWindow, dialog, ipcMain, Notification, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell } = require('electron');
 const { Settings } = require('./monitor/settings.cjs');
-const { Engine } = require('./monitor/engine.cjs');
+const { MeshMonitor } = require('./monitor/meshmon.cjs');
 const { Recorder } = require('./monitor/recorder.cjs');
 
 const DEV = process.argv.includes('--dev');
-const FORCE_DEMO = process.argv.includes('--demo');
+const DEMO = process.argv.includes('--demo');
 
 app.setAppUserModelId('io.meshscope.app');
 if (!app.requestSingleInstanceLock()) app.quit();
 
 let win = null;
 let settings;
-let engine;
+let monitor;
 let recorder;
 let quitting = false;
 let lastNotify = 0;
@@ -30,35 +30,34 @@ function send(channel, payload) {
 
 function notify(ev) {
   if (!settings.get().notifications || !Notification.isSupported()) return;
-  if (!['critical', 'serious', 'good'].includes(ev.severity) || ev.kind === 'discovered') return;
+  if (!['critical', 'serious', 'good'].includes(ev.severity) || ev.kind === 'joined') return;
   if (win && win.isFocused()) return;
   pending.push(ev);
-  const wait = Math.max(0, 4000 - (Date.now() - lastNotify));
   if (pending.length > 1) return;
   setTimeout(() => {
     const batch = pending.splice(0);
     lastNotify = Date.now();
     const first = batch[0];
-    const who = first.name ? `${first.name} (${first.ip})` : first.ip || 'Mesh gate';
+    const who = first.mac === 'gate' ? 'Mesh gate' : first.name ? `${first.name} (${first.ip ?? first.mac})` : first.ip || first.mac;
     const n = new Notification({
-      title: batch.length === 1 ? `${who}` : `${batch.length} mesh changes`,
-      body: batch.length === 1 ? first.message : batch.map((e) => `${e.ip ?? 'gate'} — ${e.message}`).join('\n'),
+      title: batch.length === 1 ? who : `${batch.length} mesh link changes`,
+      body: batch.length === 1 ? first.message : batch.map((e) => `${e.ip ?? e.mac} — ${e.message}`).join('\n'),
       silent: first.severity === 'good',
     });
     n.on('click', () => { if (win) { win.show(); win.focus(); } });
     n.show();
-  }, wait);
+  }, Math.max(0, 4000 - (Date.now() - lastNotify)));
 }
 
 function createWindow() {
   const dark = settings.get().theme !== 'light';
   win = new BrowserWindow({
-    width: 1480,
-    height: 920,
-    minWidth: 1100,
-    minHeight: 700,
+    width: 1440,
+    height: 900,
+    minWidth: 1120,
+    minHeight: 680,
     show: false,
-    backgroundColor: dark ? '#0e0e10' : '#f7f7f5',
+    backgroundColor: dark ? '#0c0c0e' : '#f3f3f0',
     title: 'MeshScope',
     titleBarStyle: 'hidden',
     titleBarOverlay: process.platform === 'darwin' ? undefined : OVERLAY[dark ? 'dark' : 'light'],
@@ -75,11 +74,8 @@ function createWindow() {
     shell.openExternal(url);
     return { action: 'deny' };
   });
-  if (DEV) {
-    win.loadURL('http://localhost:5173');
-  } else {
-    win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
-  }
+  if (DEV) win.loadURL('http://localhost:5173');
+  else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   win.on('close', (e) => {
     if (quitting || !recorder || !(recorder.active || recorder.pending)) return;
     e.preventDefault();
@@ -90,32 +86,39 @@ function createWindow() {
 
 app.whenReady().then(() => {
   const dir = app.getPath('userData');
-  settings = new Settings(dir);
-  settings.forceDemo = FORCE_DEMO;
+  const crypto = safeStorage.isEncryptionAvailable()
+    ? {
+        encrypt: (s) => safeStorage.encryptString(s).toString('base64'),
+        decrypt: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')),
+      }
+    : null;
+  settings = new Settings(dir, crypto);
   recorder = new Recorder(dir, (st) => send('rec:state', st));
-  engine = new Engine(settings, dir, {
-    onSnapshot: (s) => send('mesh:snapshot', s),
-    onCycle: (c) => recorder.capture(c),
+  monitor = new MeshMonitor(dir, {
+    onState: (s) => send('mesh:state', s),
     onEvent: (ev) => { send('mesh:event', ev); notify(ev); },
+    onCycle: (c) => recorder.capture(c),
   });
 
-  ipcMain.handle('mesh:snapshot', () => engine.snapshot());
-  ipcMain.handle('mesh:events', () => engine.events);
-  ipcMain.handle('mesh:history', (_e, mac, range) => engine.history(mac, range));
-  ipcMain.handle('mesh:diagnose', (_e, mac) => engine.diagnose(mac));
-  ipcMain.handle('mesh:label', (_e, mac, label) => engine.setLabel(mac, label));
-  ipcMain.handle('mesh:forget', (_e, mac) => engine.forget(mac));
-  ipcMain.handle('mesh:discover', () => { engine.discover(); return true; });
-  ipcMain.handle('mesh:clear-events', () => { engine.clearEvents(); return true; });
-  ipcMain.handle('settings:get', () => ({ settings: settings.get(), dataDir: dir, platform: process.platform, version: app.getVersion() }));
-  ipcMain.handle('settings:save', (_e, next) => {
-    const saved = settings.save(next);
-    engine.restart();
-    return saved;
+  ipcMain.handle('mesh:state', () => monitor.state());
+  ipcMain.handle('mesh:events', () => monitor.events);
+  ipcMain.handle('mesh:connect', async (_e, conn) => {
+    const st = await monitor.connect(conn);
+    if (st.status === 'connected' && String(conn.address).trim().toLowerCase() !== 'demo') settings.rememberConn(conn);
+    else if (st.status === 'connected') settings.update({ conn });
+    return st;
   });
+  ipcMain.handle('mesh:disconnect', () => { monitor.disconnect(); return monitor.state(); });
+  ipcMain.handle('mesh:history', (_e, mac, range) => monitor.history(mac, range));
+  ipcMain.handle('mesh:diagnostics', () => monitor.diagnostics());
+  ipcMain.handle('mesh:label', (_e, mac, label) => monitor.setLabel(mac, label));
+  ipcMain.handle('mesh:clear-events', () => { monitor.clearEvents(); return true; });
+  ipcMain.handle('settings:get', () => ({ settings: settings.get(), dataDir: dir, version: app.getVersion(), encrypted: !!crypto }));
+  ipcMain.handle('settings:update', (_e, patch) => settings.update(patch));
+  ipcMain.handle('settings:forget-recent', (_e, address, meshId) => settings.forgetRecent(address, meshId));
   ipcMain.handle('app:theme', (_e, theme) => {
     if (win && process.platform !== 'darwin') win.setTitleBarOverlay(OVERLAY[theme === 'light' ? 'light' : 'dark']);
-    if (theme !== settings.value.theme) settings.save({ ...settings.value, theme });
+    if (theme !== settings.get().theme) settings.update({ theme });
     return true;
   });
   ipcMain.handle('app:open-data', () => shell.openPath(dir));
@@ -129,10 +132,15 @@ app.whenReady().then(() => {
   ipcMain.handle('rec:discard', () => recorder.discard());
   ipcMain.handle('app:show-file', (_e, file) => { shell.showItemInFolder(file); return true; });
 
-  engine.start();
   createWindow();
+
+  const s = settings.get();
+  if (DEMO) monitor.connect({ address: 'demo', meshId: 'HaLowMesh', meshKey: 'halow1234', username: 'root', password: 'heltec.org', pollSec: 2 });
+  else if (s.autoConnect && s.conn.address) monitor.connect(s.conn);
+
   const capture = process.argv.find((a) => a.startsWith('--capture='));
   if (capture) captureViews(capture.slice('--capture='.length));
+
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
@@ -182,41 +190,39 @@ async function confirmCloseWithRecording() {
   if (win) win.close();
 }
 
-/** Dev aid: `electron . --demo --capture=<dir>` screenshots every view, then quits. */
+/** Dev aid: `electron . --demo --capture=<dir>` screenshots the main states, then quits. */
 async function captureViews(dir) {
   const fs = require('node:fs');
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const shot = async (name) => {
-    const img = await win.webContents.capturePage();
-    fs.writeFileSync(path.join(dir, `${name}.png`), img.toPNG());
-  };
-  const key = (k) => win.webContents.executeJavaScript(
-    `window.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', ctrlKey: true }))`);
+  const js = (code) => win.webContents.executeJavaScript(code);
+  const shot = async (name) => fs.writeFileSync(path.join(dir, `${name}.png`), (await win.webContents.capturePage()).toPNG());
   fs.mkdirSync(dir, { recursive: true });
-  await wait(Number(process.env.CAPTURE_WARMUP || 20000));
-  const views = ['overview', 'topology', 'nodes', 'events', 'settings'];
-  for (let i = 0; i < views.length; i++) {
-    await key(String(i + 1));
-    await wait(2500);
-    await shot(views[i]);
-  }
-  await key('1');
-  await wait(1200);
-  await win.webContents.executeJavaScript(`document.querySelector('button[title^="Record every"]')?.click()`);
-  await wait(12000);
+  await wait(Number(process.env.CAPTURE_WARMUP || 15000));
+  await shot('main');
+  await js(`document.querySelector('[data-peer]')?.click()`);
+  await wait(3000);
+  await shot('drawer');
+  await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+  await wait(800);
+  await js(`document.querySelector('[data-diag]')?.click()`);
+  await wait(1500);
+  await shot('diagnostics');
+  await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+  await wait(600);
+  await js(`document.querySelector('button[title^="Record every"]')?.click()`);
+  await wait(7000);
   await shot('recording');
   await recorder.stop();
-  await wait(800);
-  await shot('recording-pending');
   recorder.discard();
-  await win.webContents.executeJavaScript(`document.querySelector('main button.panel')?.click()`);
-  await wait(3500);
-  await shot('drawer');
-  await win.webContents.executeJavaScript(`document.documentElement.dataset.theme='light'`);
+  await js(`document.documentElement.dataset.theme='light'`);
   await wait(800);
-  await shot('drawer-light');
+  await shot('light');
+  await js(`document.documentElement.dataset.theme='dark'`);
+  monitor.disconnect();
+  await wait(1200);
+  await shot('disconnected');
   app.quit();
 }
 
-app.on('before-quit', () => { if (engine) engine.stop(); });
+app.on('before-quit', () => { if (monitor) monitor.disconnect(true); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

@@ -1,8 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { MeshEvent, MeshNode, Settings, Snapshot, Status } from '../types';
-import type { GroupBy } from '../lib/grouping';
+import type { MeshEvent, MeshState, Peer, Settings } from '../types';
 
-export type View = 'overview' | 'topology' | 'nodes' | 'events' | 'settings';
 export type MotionPref = 'full' | 'system' | 'reduced';
 
 interface Toast {
@@ -10,30 +8,13 @@ interface Toast {
   event: MeshEvent;
 }
 
-export interface TrendPoint {
-  t: number;
-  rtt: number | null;
-  loss: number | null;
-  online: number;
-  health: number;
-}
-
 interface MeshCtx {
-  snap: Snapshot | null;
-  trend: TrendPoint[];
+  state: MeshState | null;
   events: MeshEvent[];
   settings: Settings | null;
   setSettings: (s: Settings) => void;
-  view: View;
-  setView: (v: View) => void;
-  selected: MeshNode | null;
+  selected: Peer | null;
   select: (mac: string | null) => void;
-  groupBy: GroupBy;
-  setGroupBy: (g: GroupBy) => void;
-  query: string;
-  setQuery: (q: string) => void;
-  statusFilter: Status | 'all';
-  setStatusFilter: (s: Status | 'all') => void;
   theme: 'dark' | 'light';
   setTheme: (t: 'dark' | 'light') => void;
   motion: MotionPref;
@@ -41,15 +22,15 @@ interface MeshCtx {
   reducedMotion: boolean;
   toasts: Toast[];
   dismissToast: (id: string) => void;
-  paletteOpen: boolean;
-  setPaletteOpen: (o: boolean) => void;
+  diagOpen: boolean;
+  setDiagOpen: (o: boolean) => void;
   now: number;
 }
 
-/** Only hard state changes interrupt the user; warnings live in the event log. */
-const TOAST_KINDS = new Set(['offline', 'online', 'unstable', 'gate', 'ip_changed']);
-
 const Ctx = createContext<MeshCtx | null>(null);
+
+/** Only hard link changes interrupt; warnings stay in the activity log. */
+const TOAST_KINDS = new Set(['lost', 'restored', 'gate']);
 
 function readPref<T extends string>(key: string, fallback: T): T {
   try {
@@ -66,75 +47,53 @@ function writePref(key: string, v: string) {
   }
 }
 
-const initialView = (): View => {
-  const h = location.hash.replace(/^#\/?/, '') as View;
-  return ['overview', 'topology', 'nodes', 'events', 'settings'].includes(h) ? h : 'overview';
-};
-
 export function MeshProvider({ children }: { children: ReactNode }) {
-  const [snap, setSnapState] = useState<Snapshot | null>(null);
-  const [trend, setTrend] = useState<TrendPoint[]>([]);
-  const lastCycle = useRef(-1);
-  const setSnap = useCallback((s: Snapshot) => {
-    setSnapState(s);
-    if (s.cycle !== lastCycle.current && s.cycle > 0) {
-      lastCycle.current = s.cycle;
-      const c = s.summary.counts;
-      setTrend((xs) =>
-        [...xs, { t: s.ts, rtt: s.summary.rtt, loss: s.summary.loss, online: c.online + c.degraded + c.unstable, health: s.summary.health }].slice(-90),
-      );
-    }
-  }, []);
+  const [state, setState] = useState<MeshState | null>(null);
   const [events, setEvents] = useState<MeshEvent[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [view, setView] = useState<View>(initialView);
   const [selectedMac, setSelectedMac] = useState<string | null>(null);
-  const [groupBy, setGroupByState] = useState<GroupBy>(() => readPref('groupBy', 'zone'));
-  const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<Status | 'all'>('all');
   const [theme, setThemeState] = useState<'dark' | 'light'>(() => readPref('theme', 'dark'));
-  const [motion, setMotionState] = useState<MotionPref>(() => readPref('motion', 'full'));
+  const [motion, setMotion] = useState<MotionPref>(() => readPref('motion', 'full'));
   const [systemReduced, setSystemReduced] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const reducedMotion = motion === 'reduced' || (motion === 'system' && systemReduced);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
   const [now, setNow] = useState(Date.now());
-  const booted = useRef(Date.now());
+  const connectedAt = useRef(0);
+  const reducedMotion = motion === 'reduced' || (motion === 'system' && systemReduced);
 
   useEffect(() => {
     const api = window.mesh;
-    if (!api) return;
-    api.snapshot().then(setSnap);
+    api.state().then(setState);
     api.events().then(setEvents);
     api.getSettings().then((r) => setSettings(r.settings));
-    const offSnap = api.onSnapshot(setSnap);
+    const offState = api.onState((s) => {
+      if (s.connectedAt) connectedAt.current = s.connectedAt;
+      setState(s);
+    });
     const offEv = api.onEvent((ev) => {
-      setEvents((xs) => [ev, ...xs].slice(0, 1000));
-      // Toast hard state changes, not the discovery burst right after launch.
-      if (TOAST_KINDS.has(ev.kind) && Date.now() - booted.current > 8000) {
+      setEvents((xs) => [ev, ...xs].slice(0, 500));
+      // Skip the burst right after connecting; toast real changes only.
+      if (TOAST_KINDS.has(ev.kind) && (ev.kind === 'gate' || Date.now() - connectedAt.current > 6000)) {
         setToasts((ts) => [...ts, { id: ev.id, event: ev }].slice(-3));
       }
     });
     const tick = setInterval(() => setNow(Date.now()), 1000);
+    const mq = matchMedia('(prefers-reduced-motion: reduce)');
+    const onMq = () => setSystemReduced(mq.matches);
+    mq.addEventListener('change', onMq);
     return () => {
-      offSnap();
+      offState();
       offEv();
       clearInterval(tick);
+      mq.removeEventListener('change', onMq);
     };
-  }, [setSnap]);
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     writePref('theme', theme);
-    window.mesh?.setTheme(theme);
+    window.mesh.setTheme(theme);
   }, [theme]);
-
-  useEffect(() => {
-    const mq = matchMedia('(prefers-reduced-motion: reduce)');
-    const on = () => setSystemReduced(mq.matches);
-    mq.addEventListener('change', on);
-    return () => mq.removeEventListener('change', on);
-  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.motion = reducedMotion ? 'reduced' : 'full';
@@ -147,44 +106,32 @@ export function MeshProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(t);
   }, [toasts]);
 
-  const setGroupBy = useCallback((g: GroupBy) => {
-    setGroupByState(g);
-    writePref('groupBy', g);
-  }, []);
+  // Leaving a gate clears the selection.
+  useEffect(() => {
+    if (state && state.status === 'idle') setSelectedMac(null);
+  }, [state]);
 
   const selected = useMemo(
-    () => (selectedMac && snap ? snap.nodes.find((n) => n.mac === selectedMac) ?? null : null),
-    [selectedMac, snap],
+    () => (selectedMac && state ? state.peers.find((p) => p.mac === selectedMac) ?? null : null),
+    [selectedMac, state],
   );
 
   const value: MeshCtx = {
-    snap,
-    trend,
+    state,
     events,
     settings,
     setSettings,
-    view,
-    setView: (v) => {
-      setView(v);
-      history.replaceState(null, '', `#/${v}`);
-    },
     selected,
-    select: setSelectedMac,
-    groupBy,
-    setGroupBy,
-    query,
-    setQuery,
-    statusFilter,
-    setStatusFilter,
+    select: useCallback((m: string | null) => setSelectedMac(m), []),
     theme,
     setTheme: setThemeState,
     motion,
-    setMotion: setMotionState,
+    setMotion,
     reducedMotion,
     toasts,
     dismissToast: (id) => setToasts((ts) => ts.filter((t) => t.id !== id)),
-    paletteOpen,
-    setPaletteOpen,
+    diagOpen,
+    setDiagOpen,
     now,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

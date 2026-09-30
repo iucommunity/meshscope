@@ -1,18 +1,20 @@
 'use strict';
 /**
- * Records every probe cycle — the connection state of the gate and of each
- * mesh point — to CSV. Rows stream to a temp file as they are captured, so a
- * recording can run for days without growing memory; stopping hands the file
- * to the caller to save wherever the user picks.
+ * Records the gate's view of every mesh point on each poll to CSV. Rows
+ * stream to a temp file as they are captured, so a recording can run for
+ * days without growing memory; stopping hands the file to the caller to save
+ * wherever the user picks.
  */
 const fs = require('node:fs');
 const path = require('node:path');
 
 const COLUMNS = [
-  'timestamp', 'epoch_ms', 'cycle', 'role', 'ip', 'mac', 'name', 'group', 'status', 'reachable',
-  'echo_sent', 'echo_received', 'probe_loss_pct', 'rtt_avg_ms', 'rtt_min_ms', 'rtt_max_ms', 'jitter_ms',
-  'loss_1min_pct', 'uptime_1h_pct', 'drops_1h', 'score', 'rssi_dbm', 'tx_rate_mbps', 'rx_rate_mbps',
-  'hops', 'via_ip', 'reasons', 'event',
+  'timestamp', 'epoch_ms', 'poll', 'gate', 'mesh_id', 'ip', 'mac', 'name', 'link', 'via_ip', 'hops',
+  'status', 'quality', 'rssi_dbm', 'rssi_avg_dbm', 'noise_dbm', 'snr_db',
+  'tx_rate_mbps', 'tx_mcs', 'rx_rate_mbps', 'rx_mcs', 'bandwidth_mhz', 'expected_throughput_mbps',
+  'tx_throughput_kbps', 'rx_throughput_kbps', 'tx_retry_pct', 'tx_fail_pct',
+  'tx_packets', 'rx_packets', 'tx_retries', 'tx_failed', 'inactive_ms', 'connected_s', 'peer_link', 'mesh_metric',
+  'reasons', 'event',
 ];
 
 const pad = (n, w = 2) => String(n).padStart(w, '0');
@@ -29,7 +31,6 @@ function cell(v) {
   const s = String(v);
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
-const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : '');
 
 class Recorder {
   constructor(dir, onChange) {
@@ -46,7 +47,7 @@ class Recorder {
     this.file = null;
     this.startedAt = 0;
     this.rows = 0;
-    this.cycles = 0;
+    this.polls = 0;
     this.nodes = new Set();
   }
 
@@ -63,14 +64,15 @@ class Recorder {
       active: this.active,
       startedAt: this.startedAt,
       rows: p ? p.rows : this.rows,
-      cycles: this.cycles,
+      cycles: this.polls,
       nodes: this.nodes.size,
       pending: p ? { startedAt: p.startedAt, stoppedAt: p.stoppedAt, rows: p.rows, defaultName: this.defaultName(p) } : null,
     };
   }
 
   defaultName(p) {
-    return `meshscope-recording-${fileStamp(p.startedAt)}_to_${fileStamp(p.stoppedAt).slice(9)}.csv`;
+    const mesh = (p.meshId || 'mesh').replace(/[^\w.-]+/g, '_');
+    return `meshscope-${mesh}-${fileStamp(p.startedAt)}_to_${fileStamp(p.stoppedAt).slice(9)}.csv`;
   }
 
   start() {
@@ -84,43 +86,40 @@ class Recorder {
     this.stream.write('﻿' + COLUMNS.join(',') + '\r\n');
     this.active = true;
     this.rows = 0;
-    this.cycles = 0;
+    this.polls = 0;
     this.nodes = new Set();
+    this.meshId = null;
     this.onChange(this.state());
     return this.state();
   }
 
-  /** Called by the engine after every probe cycle. */
-  capture({ ts, cycle, gate, rows, events, nodes }) {
-    if (!this.active || !this.stream) return;
+  /** Called by the monitor after every poll of the gate. */
+  capture({ ts, poll, gate, peers, events }) {
+    if (!this.active || !this.stream || !gate) return;
+    this.meshId = gate.meshId;
     const evBy = new Map();
     for (const e of events || []) evBy.set(e.mac, [evBy.get(e.mac), e.message].filter(Boolean).join(' | '));
     const time = localTime(ts);
     const lines = [];
-    const g = gate.result;
-    lines.push([
-      time, ts, cycle, 'gate', gate.ip, '', gate.name, '', gate.status, g.received > 0 ? 1 : 0,
-      g.sent, g.received, num(g.loss), num(g.avg), num(g.min), num(g.max), num(g.jitter),
-      '', '', '', '', '', '', '', 0, '', '', evBy.get('gate') || '',
-    ]);
-    for (const { node: n, result: r } of rows) {
-      const radio = n.radio || {};
-      const via = n.parent && n.parent !== 'gate' ? nodes.get(n.parent) : null;
-      this.nodes.add(n.mac);
+    const gateEvent = evBy.get('gate');
+    if (gateEvent) {
+      lines.push([time, ts, poll, gate.address, gate.meshId, '', gate.bssid || '', 'gate', 'gate', ...Array(COLUMNS.length - 10).fill(''), gateEvent]);
+    }
+    for (const p of peers) {
+      this.nodes.add(p.mac);
       lines.push([
-        time, ts, cycle, 'point', n.ip, n.mac.startsWith('ip-') ? '' : n.mac, n.label || n.hostname || '', n.group,
-        n.status, r.received > 0 ? 1 : 0,
-        r.sent, r.received, num(r.loss), num(r.avg), num(r.min), num(r.max), num(r.jitter),
-        num(n.loss), num(n.uptime), n.flaps, n.score,
-        num(radio.rssi), num(radio.txRate), num(radio.rxRate),
-        n.hops, via ? via.ip : (n.parent === 'gate' ? gate.ip : ''),
-        n.status === 'online' ? '' : (n.reasons || []).join('; '),
-        evBy.get(n.mac) || '',
+        time, ts, poll, gate.address, gate.meshId, p.ip, p.mac, p.label || p.hostname || '',
+        p.direct ? 'direct' : 'relayed', p.viaIp || '', p.hops,
+        p.status, p.quality, p.rssi, p.rssiAvg, p.noise, p.snr,
+        p.txRate, p.txMcs, p.rxRate, p.rxMcs, p.bw, p.expectedThr,
+        p.txKbps, p.rxKbps, p.retryPct, p.failPct,
+        p.txPackets, p.rxPackets, p.txRetries, p.txFailed, p.inactiveMs, p.connectedSec, p.plink, p.metric,
+        (p.reasons || []).join('; '), evBy.get(p.mac) || '',
       ]);
     }
-    this.stream.write(lines.map((l) => l.map(cell).join(',')).join('\r\n') + '\r\n');
+    if (lines.length) this.stream.write(lines.map((l) => l.map(cell).join(',')).join('\r\n') + '\r\n');
     this.rows += lines.length;
-    this.cycles++;
+    this.polls++;
     this.onChange(this.state());
   }
 
@@ -131,7 +130,7 @@ class Recorder {
     const stream = this.stream;
     this.stream = null;
     await new Promise((resolve) => stream.end(resolve));
-    this.pending = { file: this.file, startedAt: this.startedAt, stoppedAt: Date.now(), rows: this.rows };
+    this.pending = { file: this.file, startedAt: this.startedAt, stoppedAt: Date.now(), rows: this.rows, meshId: this.meshId };
     this.onChange(this.state());
     return this.state();
   }

@@ -1,86 +1,97 @@
-export type Status = 'online' | 'degraded' | 'unstable' | 'offline' | 'unknown';
+export type LinkStatus = 'excellent' | 'good' | 'fair' | 'poor' | 'lost' | 'relayed';
+export type ConnStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 export type Severity = 'info' | 'good' | 'warning' | 'serious' | 'critical';
-export type Range = '15m' | '1h' | '6h' | '24h';
+export type Range = '5m' | '15m' | '1h' | '3h';
 
-export interface Radio {
-  rssi?: number | null;
-  noise?: number | null;
-  txRate?: number | null;
-  rxRate?: number | null;
-  txPackets?: number | null;
-  rxPackets?: number | null;
-  txFailed?: number | null;
-  txRetries?: number | null;
-  inactiveMs?: number | null;
-  connectedSec?: number | null;
-  hopVia?: string | null;
-  hopMetric?: number | null;
-  updatedAt?: number;
-}
-
-export interface MeshNode {
+export interface Peer {
   mac: string;
   ip: string | null;
+  ipMatch: 'exact' | 'inferred' | null;
   hostname: string | null;
   label: string | null;
-  group: string;
-  groupCidr: string | null;
-  status: Status;
-  reasons: string[];
-  parent: string;
+  direct: boolean;
+  via: string | null;
+  viaIp: string | null;
   hops: number;
+  metric: number | null;
+  plink: string | null;
+  status: LinkStatus;
+  quality: number | null;
+  reasons: string[];
+  rssi: number | null;
+  rssiAvg: number | null;
+  noise: number | null;
+  snr: number | null;
+  txRate: number | null;
+  rxRate: number | null;
+  txMcs: number | null;
+  rxMcs: number | null;
+  bw: number | null;
+  nss: number | null;
+  txKbps: number | null;
+  rxKbps: number | null;
+  retryPct: number | null;
+  failPct: number | null;
+  txPackets: number | null;
+  rxPackets: number | null;
+  txRetries: number | null;
+  txFailed: number | null;
+  expectedThr: number | null;
+  inactiveMs: number | null;
+  connectedSec: number | null;
   firstSeen: number;
   lastSeen: number;
-  lastProbe: number;
   lastChange: number;
-  rtt: number | null;
-  rttMin: number | null;
-  rttMax: number | null;
-  jitter: number | null;
-  loss: number;
-  uptime: number;
-  flaps: number;
-  score: number;
-  radio: Radio;
-  spark: (number | null)[];
-  lossSpark: number[];
+  spark: { quality: (number | null)[]; snr: (number | null)[]; tx: (number | null)[] };
 }
 
 export interface Gate {
-  ip: string;
-  name: string;
-  status: Status;
-  rtt: number | null;
-  loss: number;
-  lastSeen: number;
-  spark: (number | null)[];
-  radioLink: 'disabled' | 'connecting' | 'connected' | 'error';
-  radioError: string | null;
-  stations: number;
+  address: string;
+  demo: boolean;
+  hostname: string | null;
+  model: string | null;
+  firmware: string | null;
+  radio: string | null;
+  device: string;
+  meshId: string;
+  bssid: string | null;
+  channel: number | null;
+  frequency: number | null;
+  bandwidth: number | null;
+  txpower: number | null;
+  noise: number | null;
+  encryption: string | null;
+  keyCheck: 'match' | 'mismatch' | 'unverified' | 'not-entered';
+  uptime: number | null;
+  load: number | null;
+  memFreePct: number | null;
+  telemetry: { leases: boolean; paths: boolean };
 }
 
 export interface Summary {
   total: number;
-  counts: Record<Status, number>;
-  rtt: number | null;
-  loss: number | null;
+  direct: number;
+  online: number;
+  counts: Record<LinkStatus, number>;
+  snr: number | null;
   rssi: number | null;
-  health: number;
-  maxHops: number;
-  worst: { mac: string; ip: string; score: number } | null;
+  tx: number | null;
+  rx: number | null;
+  quality: number | null;
+  weakest: { mac: string; ip: string | null; label: string | null; quality: number; snr: number | null } | null;
 }
 
-export interface Snapshot {
+export interface MeshState {
   ts: number;
-  cycle: number;
-  demo: boolean;
-  startedAt: number;
-  discovering: boolean;
-  lastDiscovery: number;
-  intervalSec: number;
-  gate: Gate;
+  status: ConnStatus;
+  error: string | null;
+  conn: { address: string; meshId: string; pollSec: number } | null;
+  gate: Gate | null;
+  polls: number;
+  lastPoll: number;
+  connectedAt: number | null;
   summary: Summary;
-  nodes: MeshNode[];
+  peers: Peer[];
 }
 
 export interface MeshEvent {
@@ -94,60 +105,47 @@ export interface MeshEvent {
   severity: Severity;
 }
 
-export interface HistoryPoint {
+export interface Sample {
   t: number;
-  rtt: number | null;
-  rttMax: number | null;
-  loss: number;
+  up: boolean;
+  uptime?: number;
+  q: number | null;
   rssi: number | null;
-  uptime: number;
+  noise: number | null;
+  snr: number | null;
+  tx: number | null;
+  rx: number | null;
+  txKbps: number | null;
+  rxKbps: number | null;
+  retry: number | null;
+  fail: number | null;
 }
 
-export interface PingResult {
-  ip: string;
-  sent: number;
-  received: number;
-  rtts: number[];
-  loss: number;
-  avg: number | null;
-  min: number | null;
-  max: number | null;
-  jitter: number | null;
-  error: string | null;
+export interface Conn {
+  address: string;
+  meshId: string;
+  meshKey: string;
+  username: string;
+  password: string;
+  pollSec: number;
 }
 
 export interface Settings {
-  demo: boolean;
+  conn: Conn;
+  remember: boolean;
+  autoConnect: boolean;
   notifications: boolean;
-  theme?: 'dark' | 'light';
-  gate: { host: string; name: string };
-  discovery: {
-    mode: 'sweep' | 'arp' | 'static';
-    subnets: string[];
-    intervalSec: number;
-    staticNodes: { ip: string; mac?: string; label?: string }[];
-  };
-  monitor: { intervalSec: number; count: number; timeoutMs: number; concurrency: number };
-  thresholds: {
-    rttGoodMs: number;
-    rttWarnMs: number;
-    lossWarnPct: number;
-    lossCriticalPct: number;
-    offlineAfterSec: number;
-    rssiWarnDbm: number;
-    rssiCriticalDbm: number;
-  };
-  groups: { name: string; cidr: string }[];
-  ssh: {
-    enabled: boolean;
-    host: string;
-    port: number;
-    username: string;
-    password: string;
-    keyFile: string;
-    intervalSec: number;
-    commands: { stations: string; meshPaths: string; leases: string };
-  };
+  theme: 'dark' | 'light';
+  recent: (Conn & { usedAt: number })[];
+}
+
+export interface Diagnostics {
+  status: ConnStatus;
+  error: string | null;
+  base: string | null;
+  device: string | null;
+  unavailable: string[];
+  log: { ts: number; ms: number; call: string; args: unknown; reply: unknown }[];
 }
 
 export interface RecState {
@@ -168,19 +166,20 @@ export interface RecSaveResult {
 }
 
 export interface MeshApi {
-  snapshot(): Promise<Snapshot>;
+  state(): Promise<MeshState>;
   events(): Promise<MeshEvent[]>;
-  history(mac: string, range: Range): Promise<HistoryPoint[]>;
-  diagnose(mac: string): Promise<PingResult & { error?: string }>;
+  connect(conn: Conn): Promise<MeshState>;
+  disconnect(): Promise<MeshState>;
+  history(mac: string, range: Range): Promise<Sample[]>;
+  diagnostics(): Promise<Diagnostics>;
   setLabel(mac: string, label: string): Promise<boolean>;
-  forget(mac: string): Promise<boolean>;
-  discover(): Promise<boolean>;
   clearEvents(): Promise<boolean>;
-  getSettings(): Promise<{ settings: Settings; dataDir: string; platform: string; version: string }>;
-  saveSettings(s: Settings): Promise<Settings>;
+  getSettings(): Promise<{ settings: Settings; dataDir: string; version: string; encrypted: boolean }>;
+  updateSettings(patch: Partial<Settings>): Promise<Settings>;
+  forgetRecent(address: string, meshId: string): Promise<Settings>;
   setTheme(t: 'dark' | 'light'): Promise<boolean>;
   openDataDir(): Promise<void>;
-  onSnapshot(fn: (s: Snapshot) => void): () => void;
+  onState(fn: (s: MeshState) => void): () => void;
   onEvent(fn: (e: MeshEvent) => void): () => void;
   recState(): Promise<RecState>;
   recStart(): Promise<RecState>;

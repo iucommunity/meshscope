@@ -54,3 +54,13 @@ export const nodeName = (n: { label: string | null; hostname: string | null; ip:
 /** 0..4 bars from RSSI (HaLow links are usable well below Wi-Fi norms). */
 export const signalBars = (rssi: number | null | undefined) =>
   rssi === null || rssi === undefined ? 0 : rssi >= -60 ? 4 : rssi >= -70 ? 3 : rssi >= -80 ? 2 : rssi >= -88 ? 1 : 0;
+
+/** PHY rate in Mb/s; HaLow rates drop below 1 Mb/s, so keep a decimal there. */
+export const fmtRate = (v: number | null | undefined) =>
+  v === null || v === undefined ? '—' : v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2).replace(/0$/, '') : v.toFixed(2);
+
+/** Throughput in kb/s → compact "kb/s" or "Mb/s" string. */
+export const fmtKbps = (v: number | null | undefined) =>
+  v === null || v === undefined ? '—' : v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)} Mb/s` : `${Math.round(v)} kb/s`;
+
+export const fmtDb = (v: number | null | undefined) => (v === null || v === undefined ? '—' : Math.round(v).toString());

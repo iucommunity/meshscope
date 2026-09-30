@@ -1,261 +1,129 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Bell, LayoutDashboard, Moon, Network, Search, Settings as SettingsIcon, Sun, Table2, X, CornerDownLeft, FlaskConical } from 'lucide-react';
-import { useMesh, type View } from '../hooks/useMesh';
+import { Moon, Settings2, Sun, X, FolderOpen } from 'lucide-react';
+import { useMesh, type MotionPref } from '../hooks/useMesh';
 import { Logo } from './Art';
 import { RecordControl } from './RecordControl';
-import { Kbd, StatusDot, spring } from './ui';
-import { SEVERITY, STATUS } from '../lib/status';
-import { ago, fmtMs, nodeName } from '../lib/format';
-import { matches } from '../lib/grouping';
+import { Segmented, Toggle, spring } from './ui';
+import { SEVERITY } from '../lib/status';
+import { ago } from '../lib/format';
 
-const NAV: { id: View; label: string; icon: typeof LayoutDashboard; key: string }[] = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard, key: '1' },
-  { id: 'topology', label: 'Topology', icon: Network, key: '2' },
-  { id: 'nodes', label: 'Mesh points', icon: Table2, key: '3' },
-  { id: 'events', label: 'Events', icon: Bell, key: '4' },
-  { id: 'settings', label: 'Settings', icon: SettingsIcon, key: '5' },
-];
-
-/** Probe-cycle progress: a thin ring that fills until the next sweep lands. */
-function CycleRing({ ts, interval }: { ts: number; interval: number }) {
-  const [p, setP] = useState(0);
-  useEffect(() => {
-    let raf = 0;
-    const loop = () => {
-      setP(Math.min(1, (Date.now() - ts) / (interval * 1000)));
-      raf = requestAnimationFrame(loop);
-    };
-    loop();
-    return () => cancelAnimationFrame(raf);
-  }, [ts, interval]);
-  const r = 7;
-  const c = 2 * Math.PI * r;
+function ConnChip() {
+  const { state } = useMesh();
+  if (!state) return null;
+  const { status, gate, summary, conn } = state;
+  const tone =
+    status === 'connected' ? 'var(--good)' : status === 'reconnecting' || status === 'connecting' ? 'var(--warn)' : status === 'error' ? 'var(--crit)' : 'var(--ink-3)';
+  const text =
+    status === 'connected' && gate
+      ? <>
+          <span className="font-semibold text-ink">{gate.meshId}</span>
+          <span className="text-ink-3">on</span>
+          <span className="mono text-ink-2">{gate.address}</span>
+          <span className="text-ink-3">·</span>
+          <span className="tnum text-ink-2">{summary.online} point{summary.online === 1 ? '' : 's'}</span>
+        </>
+      : status === 'connecting' ? <span className="text-ink-2">Connecting to <span className="mono">{conn?.address}</span>…</span>
+      : status === 'reconnecting' ? <span className="text-ink-2">Gate unreachable — retrying…</span>
+      : status === 'error' ? <span className="text-crit-ink">Connection failed</span>
+      : <span className="text-ink-3">Not connected to a gate</span>;
   return (
-    <svg width="18" height="18" className="-rotate-90">
-      <circle cx="9" cy="9" r={r} fill="none" stroke="var(--line-2)" strokeWidth="2" />
-      <circle cx="9" cy="9" r={r} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - p)} />
-    </svg>
+    <motion.div layout transition={spring} className="no-drag flex h-8 items-center gap-2 rounded-full border border-line bg-panel/70 px-3 text-xs">
+      <span className="relative flex h-2 w-2">
+        {status === 'connected' && <span className="pulse-ring absolute inset-0 rounded-full" style={{ background: tone }} />}
+        <span className={`relative h-2 w-2 rounded-full ${status === 'reconnecting' || status === 'connecting' ? 'blink' : ''}`} style={{ background: tone }} />
+      </span>
+      {text}
+    </motion.div>
+  );
+}
+
+function PrefsMenu() {
+  const { settings, setSettings, theme, setTheme, motion: motionPref, setMotion } = useMesh();
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', esc);
+    return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', esc); };
+  }, [open]);
+  const update = async (patch: Parameters<typeof window.mesh.updateSettings>[0]) => setSettings(await window.mesh.updateSettings(patch));
+  return (
+    <div ref={ref} className="relative">
+      <button onClick={() => setOpen(!open)} title="Preferences" className={`grid h-8 w-8 place-items-center rounded-[10px] transition ${open ? 'bg-panel-3 text-ink' : 'text-ink-3 hover:bg-panel-3 hover:text-ink'}`}>
+        <Settings2 size={16} />
+      </button>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, y: -6, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -6, scale: 0.97 }}
+            transition={spring}
+            className="panel absolute right-0 top-10 z-50 w-[300px] origin-top-right space-y-4 p-4"
+          >
+            <div className="text-[10px] font-semibold uppercase tracking-[.14em] text-ink-3">Preferences</div>
+            <label className="block">
+              <div className="mb-1.5 text-xs text-ink-2">Theme</div>
+              <Segmented id="pref-theme" size="sm" value={theme} onChange={setTheme} options={[{ id: 'dark', label: <span className="flex items-center gap-1"><Moon size={12} />Dark</span> }, { id: 'light', label: <span className="flex items-center gap-1"><Sun size={12} />Light</span> }]} />
+            </label>
+            <label className="block">
+              <div className="mb-1.5 text-xs text-ink-2">Animations</div>
+              <Segmented<MotionPref> id="pref-motion" size="sm" value={motionPref} onChange={setMotion} options={[{ id: 'full', label: 'Full' }, { id: 'system', label: 'System' }, { id: 'reduced', label: 'Reduced' }]} />
+            </label>
+            {settings && (
+              <div className="space-y-3 border-t border-line pt-4">
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="flex-1 text-ink-2">Desktop notifications<div className="text-[11px] text-ink-3">When a link drops or recovers in the background</div></span>
+                  <Toggle checked={settings.notifications} onChange={(v) => update({ notifications: v })} />
+                </div>
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="flex-1 text-ink-2">Connect on launch<div className="text-[11px] text-ink-3">Reconnect to the last gate automatically</div></span>
+                  <Toggle checked={settings.autoConnect} onChange={(v) => update({ autoConnect: v })} />
+                </div>
+              </div>
+            )}
+            <button onClick={() => window.mesh.openDataDir()} className="flex items-center gap-1.5 text-xs text-accent hover:underline">
+              <FolderOpen size={13} /> Open data folder
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
   );
 }
 
 export function TitleBar() {
-  const { snap, theme, setTheme, setPaletteOpen } = useMesh();
+  const { theme, setTheme } = useMesh();
   const mac = window.mesh?.platform === 'darwin';
   return (
-    <header className="drag relative z-30 flex h-12 shrink-0 items-center gap-3 border-b border-line bg-[color-mix(in_oklab,var(--canvas)_80%,transparent)] backdrop-blur-xl" style={{ paddingLeft: mac ? 84 : 16, paddingRight: mac ? 16 : 150 }}>
-      <div className="flex items-center gap-2.5">
+    <header
+      className="drag relative z-30 flex h-12 shrink-0 items-center gap-3 border-b border-line bg-[color-mix(in_oklab,var(--canvas)_80%,transparent)] backdrop-blur-xl"
+      style={{ paddingLeft: mac ? 84 : 16, paddingRight: mac ? 16 : 150 }}
+    >
+      <div className="flex w-[304px] items-center gap-2.5">
         <Logo size={24} />
         <div className="leading-none">
           <div className="text-[13px] font-semibold tracking-tight">MeshScope</div>
-          <div className="mt-0.5 text-[10px] font-medium uppercase tracking-[.14em] text-ink-3">HaLow mesh monitor</div>
+          <div className="mt-0.5 text-[10px] font-medium uppercase tracking-[.14em] text-ink-3">HaLow link monitor</div>
         </div>
       </div>
-
-      <button
-        onClick={() => setPaletteOpen(true)}
-        className="no-drag mx-auto flex h-8 w-[320px] items-center gap-2 whitespace-nowrap rounded-[10px] border border-line bg-panel/70 px-3 text-xs text-ink-3 transition hover:border-line-2 hover:text-ink-2"
-      >
-        <Search size={14} />
-        Search mesh points…
-        <span className="ml-auto flex gap-1">
-          <Kbd>Ctrl</Kbd>
-          <Kbd>K</Kbd>
-        </span>
-      </button>
-
-      <div className="no-drag flex items-center gap-2">
+      <ConnChip />
+      <div className="no-drag ml-auto flex items-center gap-2">
         <RecordControl />
-        {snap?.demo && (
-          <span className="inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold text-[#9085e9] shadow-[inset_0_0_0_1px_rgba(144,133,233,.35)]" style={{ background: 'rgba(144,133,233,.12)' }}>
-            <FlaskConical size={12} /> Demo mesh
-          </span>
-        )}
-        {snap && (
-          <div className="flex h-7 items-center gap-2 rounded-full border border-line bg-panel/70 pl-1.5 pr-3 text-[11px] text-ink-2" title="Time until the next probe sweep">
-            <CycleRing ts={snap.ts} interval={snap.intervalSec} />
-            <span className="font-semibold tracking-wide text-good-ink">LIVE</span>
-            <span className="tnum text-ink-3">#{snap.cycle}</span>
-          </div>
-        )}
-        <button
-          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-          className="grid h-8 w-8 place-items-center rounded-[10px] text-ink-3 transition hover:bg-panel-3 hover:text-ink"
-          title="Toggle theme"
-        >
+        <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} className="grid h-8 w-8 place-items-center rounded-[10px] text-ink-3 transition hover:bg-panel-3 hover:text-ink" title="Toggle theme">
           <AnimatePresence mode="wait" initial={false}>
-            <motion.span key={theme} initial={{ rotate: -90, opacity: 0, scale: 0.6 }} animate={{ rotate: 0, opacity: 1, scale: 1 }} exit={{ rotate: 90, opacity: 0, scale: 0.6 }} transition={{ duration: 0.22 }}>
+            <motion.span key={theme} initial={{ rotate: -90, opacity: 0, scale: 0.6 }} animate={{ rotate: 0, opacity: 1, scale: 1 }} exit={{ rotate: 90, opacity: 0, scale: 0.6 }} transition={{ duration: 0.2 }}>
               {theme === 'dark' ? <Moon size={16} /> : <Sun size={16} />}
             </motion.span>
           </AnimatePresence>
         </button>
+        <PrefsMenu />
       </div>
     </header>
-  );
-}
-
-export function Sidebar() {
-  const { view, setView, snap, events } = useMesh();
-  const recentAlerts = useMemo(
-    () => events.filter((e) => (e.severity === 'critical' || e.severity === 'serious') && Date.now() - e.ts < 3600_000).length,
-    [events],
-  );
-  const g = snap?.gate;
-  return (
-    <aside className="relative z-20 flex w-[228px] shrink-0 flex-col border-r border-line bg-[color-mix(in_oklab,var(--canvas)_60%,var(--panel))] px-3 pb-3 pt-4">
-      <div className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[.16em] text-ink-3">Monitor</div>
-      <nav className="flex flex-col gap-0.5">
-        {NAV.map((n) => {
-          const active = view === n.id;
-          const Icon = n.icon;
-          const badge =
-            n.id === 'nodes' ? snap?.summary.total : n.id === 'events' && recentAlerts ? recentAlerts : null;
-          return (
-            <button
-              key={n.id}
-              onClick={() => setView(n.id)}
-              className={`group relative flex h-9 items-center gap-3 rounded-[10px] px-3 text-[13px] font-medium transition-colors ${active ? 'text-ink' : 'text-ink-3 hover:text-ink-2'}`}
-            >
-              {active && (
-                <motion.span layoutId="nav-pill" transition={spring} className="absolute inset-0 rounded-[10px] bg-panel-3 shadow-[inset_0_0_0_1px_var(--line-2)]">
-                  <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-accent shadow-[0_0_10px_var(--accent)]" />
-                </motion.span>
-              )}
-              <Icon size={16} className="relative" strokeWidth={active ? 2.2 : 1.8} />
-              <span className="relative">{n.label}</span>
-              {badge !== null && badge !== undefined && (
-                <span
-                  className={`tnum relative ml-auto rounded-full px-1.5 text-[10px] font-semibold leading-[18px] ${n.id === 'events' ? 'bg-crit text-white' : 'bg-panel-2 text-ink-3 shadow-[inset_0_0_0_1px_var(--line)]'}`}
-                >
-                  {badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </nav>
-
-      <div className="mt-auto">
-        {g && (
-          <div className="panel relative overflow-hidden p-3.5">
-            <div className="absolute -right-6 -top-6 h-20 w-20 rounded-full opacity-40 blur-2xl" style={{ background: STATUS[g.status].color }} />
-            <div className="relative flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[.14em] text-ink-3">
-              <StatusDot status={g.status} size={7} /> Mesh gate
-            </div>
-            <div className="mono relative mt-2 text-[15px] font-semibold">{g.ip}</div>
-            <div className="relative mt-1 flex items-center justify-between text-[11px] text-ink-3">
-              <span>{g.name}</span>
-              <span className="tnum text-ink-2">{fmtMs(g.rtt)} ms</span>
-            </div>
-            <div className="relative mt-2.5 flex items-center gap-1.5 border-t border-line pt-2.5 text-[11px] text-ink-3">
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ background: g.radioLink === 'connected' ? 'var(--good)' : g.radioLink === 'error' ? 'var(--crit)' : 'var(--ink-3)' }}
-              />
-              {g.radioLink === 'connected' ? `Radio telemetry · ${g.stations} peers` : g.radioLink === 'error' ? 'Telemetry error' : g.radioLink === 'connecting' ? 'Connecting telemetry…' : 'Ping-only mode'}
-            </div>
-          </div>
-        )}
-        <div className="mt-3 px-3 text-[10px] text-ink-3">MeshScope 1.0 · HT-H7608</div>
-      </div>
-    </aside>
-  );
-}
-
-export function CommandPalette() {
-  const { paletteOpen, setPaletteOpen, snap, select, setView } = useMesh();
-  const [q, setQ] = useState('');
-  const [idx, setIdx] = useState(0);
-  const input = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setPaletteOpen(!paletteOpen);
-      }
-      if ((e.ctrlKey || e.metaKey) && /^[1-5]$/.test(e.key)) {
-        e.preventDefault();
-        setView(NAV[Number(e.key) - 1].id);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [paletteOpen, setPaletteOpen, setView]);
-
-  useEffect(() => {
-    if (paletteOpen) {
-      setQ('');
-      setIdx(0);
-      setTimeout(() => input.current?.focus(), 30);
-    }
-  }, [paletteOpen]);
-
-  const results = useMemo(() => (snap?.nodes ?? []).filter((n) => matches(n, q)).slice(0, 8), [snap, q]);
-  const choose = (mac: string) => {
-    select(mac);
-    setPaletteOpen(false);
-  };
-
-  return (
-    <AnimatePresence>
-      {paletteOpen && (
-        <motion.div className="fixed inset-0 z-[60] flex items-start justify-center pt-[14vh]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-          <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setPaletteOpen(false)} />
-          <motion.div
-            initial={{ y: -12, scale: 0.97, opacity: 0 }}
-            animate={{ y: 0, scale: 1, opacity: 1 }}
-            exit={{ y: -8, scale: 0.98, opacity: 0 }}
-            transition={spring}
-            className="panel relative w-[560px] overflow-hidden !rounded-2xl"
-          >
-            <div className="flex items-center gap-3 border-b border-line px-4">
-              <Search size={16} className="text-ink-3" />
-              <input
-                ref={input}
-                value={q}
-                onChange={(e) => {
-                  setQ(e.target.value);
-                  setIdx(0);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown') setIdx((i) => Math.min(results.length - 1, i + 1));
-                  if (e.key === 'ArrowUp') setIdx((i) => Math.max(0, i - 1));
-                  if (e.key === 'Enter' && results[idx]) choose(results[idx].mac);
-                  if (e.key === 'Escape') setPaletteOpen(false);
-                }}
-                placeholder="Search IP, MAC, hostname, label or group"
-                className="h-14 flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-ink-3"
-              />
-              <Kbd>Esc</Kbd>
-            </div>
-            <div className="max-h-[380px] p-2">
-              {results.length === 0 && <div className="px-3 py-8 text-center text-ink-3">No mesh point matches “{q}”.</div>}
-              {results.map((n, i) => (
-                <button
-                  key={n.mac}
-                  onMouseEnter={() => setIdx(i)}
-                  onClick={() => choose(n.mac)}
-                  className={`relative flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left ${i === idx ? 'text-ink' : 'text-ink-2'}`}
-                >
-                  {i === idx && <motion.span layoutId="pal-hl" transition={spring} className="absolute inset-0 rounded-[10px] bg-panel-3" />}
-                  <span className="relative"><StatusDot status={n.status} pulse={false} /></span>
-                  <span className="mono relative w-36 text-[13px] font-semibold">{n.ip}</span>
-                  <span className="relative flex-1 truncate">{nodeName(n)}</span>
-                  <span className="relative text-[11px] text-ink-3">{n.group}</span>
-                  {i === idx && <CornerDownLeft size={14} className="relative text-ink-3" />}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center gap-4 border-t border-line px-4 py-2 text-[11px] text-ink-3">
-              <span className="flex items-center gap-1.5"><Kbd>↑</Kbd><Kbd>↓</Kbd> navigate</span>
-              <span className="flex items-center gap-1.5"><Kbd>↵</Kbd> open</span>
-              <span className="ml-auto flex items-center gap-1.5"><Kbd>Ctrl</Kbd><Kbd>1–5</Kbd> switch view</span>
-            </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
   );
 }
 
@@ -284,17 +152,14 @@ export function Toasts() {
               </span>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-[13px] font-semibold">
-                  <span className="mono">{e.ip ?? 'Gate'}</span>
+                  <span className="mono">{e.mac === 'gate' ? 'Mesh gate' : e.ip ?? e.mac}</span>
                   {e.name && <span className="truncate font-normal text-ink-3">{e.name}</span>}
                 </div>
                 <div className="mt-0.5 text-xs text-ink-2">{e.message}</div>
                 <div className="mt-1 text-[10px] text-ink-3">{ago(e.ts)}</div>
               </div>
               <button
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  dismissToast(id);
-                }}
+                onClick={(ev) => { ev.stopPropagation(); dismissToast(id); }}
                 className="absolute right-2 top-2 grid h-6 w-6 place-items-center rounded-md text-ink-3 hover:bg-panel-3 hover:text-ink"
               >
                 <X size={13} />

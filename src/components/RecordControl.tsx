@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Check, FolderOpen, Save, Square, Trash2, X } from 'lucide-react';
 import type { RecSaveResult, RecState } from '../types';
 import { spring } from './ui';
+import { useMesh } from '../hooks/useMesh';
 
 const elapsed = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -22,6 +23,8 @@ export function RecordControl() {
   const [now, setNow] = useState(Date.now());
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<{ path: string; rows: number } | null>(null);
+  const { state } = useMesh();
+  const canRecord = state?.status === 'connected' || state?.status === 'reconnecting';
 
   useEffect(() => {
     const api = window.mesh;
@@ -63,13 +66,13 @@ export function RecordControl() {
             <motion.button
               key="idle"
               initial={{ opacity: 0, scale: 0.9 }}
-              animate={{ opacity: 1, scale: 1 }}
+              animate={{ opacity: canRecord ? 1 : 0.4, scale: 1 }}
               exit={{ opacity: 0, scale: 0.9 }}
               whileTap={{ scale: 0.95 }}
-              disabled={busy}
+              disabled={busy || !canRecord}
               onClick={() => run(async () => { setSaved(null); setSt(await window.mesh.recStart()); })}
-              title="Record every connection state to CSV"
-              className="group flex h-7 items-center gap-2 rounded-full border border-line bg-panel/70 pl-2.5 pr-3 text-[11px] font-semibold text-ink-2 transition hover:border-[color-mix(in_oklab,var(--crit)_45%,transparent)] hover:text-ink"
+              title={canRecord ? 'Record every connection state to CSV' : 'Record every connection state to CSV — connect to a gate first'}
+              className="group flex h-7 items-center gap-2 rounded-full border border-line bg-panel/70 pl-2.5 pr-3 text-[11px] font-semibold text-ink-2 transition hover:border-[color-mix(in_oklab,var(--crit)_45%,transparent)] hover:text-ink disabled:pointer-events-none"
             >
               <span className="h-2.5 w-2.5 rounded-full bg-crit shadow-[0_0_8px_var(--crit)] transition group-hover:scale-110" />
               Record

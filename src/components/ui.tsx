@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { animate, motion, useMotionValue, useTransform } from 'framer-motion';
-import { STATUS, scoreColor } from '../lib/status';
+import { LINK, qualityColor } from '../lib/status';
 import { signalBars } from '../lib/format';
-import type { Status } from '../types';
+import type { LinkStatus } from '../types';
 
 export const spring = { type: 'spring', stiffness: 380, damping: 32, mass: 0.8 } as const;
 export const softSpring = { type: 'spring', stiffness: 220, damping: 28 } as const;
@@ -26,21 +26,21 @@ export function AnimatedNumber({ value, decimals = 0, className }: { value: numb
   return <motion.span className={className}>{text}</motion.span>;
 }
 
-export function StatusDot({ status, size = 8, pulse = true }: { status: Status; size?: number; pulse?: boolean }) {
-  const c = STATUS[status].color;
+export function StatusDot({ status, size = 8, pulse = true }: { status: LinkStatus; size?: number; pulse?: boolean }) {
+  const c = LINK[status].color;
   return (
     <span className="relative inline-flex shrink-0" style={{ width: size, height: size }}>
-      {pulse && status === 'online' && <span className="pulse-ring absolute inset-0 rounded-full" style={{ background: c }} />}
+      {pulse && (status === 'excellent' || status === 'good') && <span className="pulse-ring absolute inset-0 rounded-full" style={{ background: c }} />}
       <span
-        className={`relative inline-block rounded-full ${status === 'offline' ? 'blink' : ''}`}
+        className={`relative inline-block rounded-full ${status === 'lost' ? 'blink' : ''}`}
         style={{ width: size, height: size, background: c, boxShadow: `0 0 ${size * 1.2}px ${c}` }}
       />
     </span>
   );
 }
 
-export function StatusBadge({ status, size = 'md' }: { status: Status; size?: 'sm' | 'md' }) {
-  const s = STATUS[status];
+export function StatusBadge({ status, size = 'md' }: { status: LinkStatus; size?: 'sm' | 'md' }) {
+  const s = LINK[status];
   const Icon = s.icon;
   return (
     <span
@@ -70,10 +70,10 @@ export function SignalBars({ rssi, className = '' }: { rssi: number | null | und
   );
 }
 
-export function ScoreRing({ score, size = 44, stroke = 4, label = true }: { score: number; size?: number; stroke?: number; label?: boolean }) {
+export function ScoreRing({ score, size = 44, stroke = 4, label = true }: { score: number | null; size?: number; stroke?: number; label?: boolean }) {
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
-  const color = scoreColor(score);
+  const color = qualityColor(score);
   return (
     <div className="relative shrink-0" style={{ width: size, height: size }}>
       <svg width={size} height={size} className="-rotate-90">
@@ -88,7 +88,7 @@ export function ScoreRing({ score, size = 44, stroke = 4, label = true }: { scor
           strokeLinecap="round"
           strokeDasharray={c}
           initial={false}
-          animate={{ strokeDashoffset: c * (1 - score / 100) }}
+          animate={{ strokeDashoffset: c * (1 - (score ?? 0) / 100) }}
           transition={{ duration: 1, ease: [0.2, 0.8, 0.2, 1] }}
           style={{ filter: `drop-shadow(0 0 4px color-mix(in oklab, ${color} 60%, transparent))` }}
         />

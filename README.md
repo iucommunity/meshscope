@@ -1,12 +1,17 @@
-# MeshScope: Wi-Fi HaLow mesh monitor
+# MeshScope: HaLow mesh link monitor
 
-A desktop app that monitors every mesh point in an **HT-H7608 Wi-Fi HaLow mesh**
-(one mesh gate, many mesh points) from a PC on the gate's network. It tracks
-live reachability, latency, jitter, packet loss, signal strength and multi-hop
-topology, grouped by IP.
+A desktop app that connects to an **HT-H7608 Wi-Fi HaLow mesh gate** and shows
+every mesh point linked to it, **as the gate sees each link**:
 
-Built with Electron, React, TypeScript, Tailwind CSS and Framer Motion. It runs
-as a single program with no server to manage.
+- RSSI, noise and **SNR**
+- **TX / RX PHY rate**, MCS and bandwidth
+- Live traffic, TX retries and failures
+- A 0–100 link-quality score, and how long each link has been up
+
+It also shows mesh points reached through a relay (multi-hop). Everything
+comes from the gate itself, not from this PC's network.
+
+Built with Electron, React, TypeScript, Tailwind CSS and Framer Motion.
 
 ---
 
@@ -14,157 +19,116 @@ as a single program with no server to manage.
 
 ```bash
 npm install          # once
-npm run demo         # try it now with a simulated 16-node mesh (no hardware)
-npm start            # monitor your real mesh
+npm run demo         # simulated gate + 12-node mesh, no hardware needed
+npm start            # then connect to your real gate
 ```
 
-To produce a single portable `MeshScope.exe`, run `npm run dist`. The file
-appears in `release/`.
+`npm run dist` builds a single portable `MeshScope.exe` in `release/`.
 
-## Connecting to your mesh
+## Connecting to a gate
 
-1. Connect this PC to the mesh gate's network, by Ethernet or Wi-Fi, so it gets
-   an address in the same subnet as the mesh points.
-2. Open **Settings** and fill in:
-   - **Mesh gate → Gate IP address**: the HT-H7608 configured as mesh gate,
-     for example `192.168.200.1`.
-   - **Discovery → Mesh subnets**: the DHCP range the gate hands out, for
-     example `192.168.200.0/24`.
-   - **IP groups**: named IP ranges such as `Zone A → 192.168.200.0/26`.
-3. Click **Save & restart**. Discovered mesh points appear within a few
-   seconds.
+1. Make sure this PC can open the gate's web page, for example
+   `http://192.168.100.1`. You can use the gate's 2.4 GHz AP, Ethernet, or the
+   same LAN.
+2. In the **Mesh gate** panel, enter:
+   - **Gate address**: the gate's IP, for example `192.168.100.1`.
+   - **Mesh ID**: the mesh to monitor. Leave it blank to use whichever mesh the
+     gate runs.
+   - **Mesh passphrase** (optional): MeshScope checks it against the gate's
+     configuration and tells you whether it matches. **It never changes
+     anything on the gate.**
+   - **Gate login & polling**: the admin login of the gate's web page (Heltec
+     default `root` / `heltec.org`) and how often to poll (1–10 s).
+3. Click **Connect**. Successful connections are saved under **Recent gates**.
+   Passwords are encrypted with Windows' built-in encryption (DPAPI) before
+   they're saved.
 
-### How mesh points are found
+Type `demo` as the address to try everything against a simulated gate: mesh ID
+`HaLowMesh`, passphrase `halow1234`.
 
-| Method | What it does |
+### How it reads the gate
+
+The HT-H7608 runs OpenWrt with the LuCI web interface. MeshScope logs in to the
+same web API (`/ubus`) the browser page uses, then reads:
+
+| Data | Source on the gate |
 |---|---|
-| **Ping sweep + ARP** (default) | Pings every address in the subnets, then reads the PC's ARP table to learn each responder's MAC. |
-| **ARP cache only** | Passive. Uses only what the PC's ARP table already knows. |
-| **Static list** | Only the IPs listed under *Always monitor*. |
+| Mesh interface, mesh ID, channel, frequency, TX power, noise floor | `iwinfo info` |
+| Per-peer signal, noise, TX/RX rate, MCS, bandwidth, packets, retries, failures, inactive and connected time, peer-link state | `iwinfo assoclist` |
+| Mesh point IP addresses and hostnames | `luci-rpc getDHCPLeases` / `getHostHints` |
+| Relayed (multi-hop) mesh points and path metrics | `iw dev <mesh> mpath dump`, if the gate allows it |
+| Passphrase check, bandwidth | `uci get wireless` (read-only) |
+| Model, firmware, uptime, load, memory | `system board` / `system info` |
 
-Each node is **identified by MAC**, so its history survives a DHCP renumbering
-(the app logs an *Address changed* event). Nodes are **displayed and grouped by
-IP**. If a MAC isn't visible (for example, the PC reaches the mesh through a
-router), the node is tracked by IP until a MAC shows up.
+If your firmware answers differently, open **Diagnostics** (in the gate panel,
+or from a connection error). It shows every call and the gate's raw reply.
+**Copy all** puts it on the clipboard so it can be shared.
 
-### Grouping
+## Link quality
 
-Use the *Group by* control above the node list. The options are **IP range**
-(your named groups; anything outside them falls back to its /24),
-**/24 subnet**, **Status**, **Hop depth** or **None**.
+Each direct link gets a 0–100 score. SNR accounts for 75% of it, and the
+retry and failure rates measured between polls account for the rest.
 
-### Optional: radio telemetry from the gate (SSH)
-
-Ping only measures reachability and latency. If your HT-H7608 firmware allows
-SSH, enable **Settings → Gate SSH telemetry** and MeshScope will also read:
-
-- `iw dev wlan0 station dump`: RSSI, TX/RX PHY rate, retries and failures per peer
-- `iw dev wlan0 mpath dump`: the mesh path table, which shows who relays for whom
-  and turns the topology view into a real multi-hop tree
-- `/tmp/dhcp.leases`: hostnames
-
-All three commands can be edited. Set the interface name to match your firmware
-(`wlan0`, `mesh0`, `ah0`, …).
-
-## Health model
-
-Every probe cycle (default 5 s) sends 3 echo requests to each node.
-
-| Status | Rule |
+| Level | Score |
 |---|---|
-| **Online** | Replying, and within every threshold |
-| **Degraded** | Loss ≥ 5 % (1-minute rolling), RTT > 250 ms, or RSSI < −75 dBm |
-| **Unstable** | Healthy right now, but dropped 3 or more times in the last hour |
-| **Offline** | No reply for 30 s |
+| **Excellent** | ≥ 80 |
+| **Good** | 60–79 |
+| **Fair** | 40–59 |
+| **Poor** | < 40 |
+| **Lost** | the peer left the gate's station list |
+| **Relayed** | reached through another mesh point; the gate has no direct radio link to it |
 
-To stop marginal links from flapping, a change must hold for **2 probes**
-(degraded or unstable) or **3 probes** (back to online) before it's declared.
-Going offline, and coming back from offline, are reported immediately.
+A level change must hold for 2 polls before it's reported, so marginal links
+don't flap. Lost and restored links are reported immediately.
 
-Each node also gets a **0–100 score** that combines latency, loss, jitter,
-signal and 1-hour uptime. The mesh health figure is the average of all node
-scores. Every threshold can be changed in Settings.
+## Recording
 
-## Features
-
-- **Overview**: gate status, mesh health, KPIs, and node cards grouped by IP
-  with live sparklines, plus a live activity feed.
-- **Topology**: a radial map with the gate at the center and one ring per hop.
-  Line weight shows signal strength, animated dots show probe traffic, and
-  shaded sectors mark IP groups. Scroll to zoom, drag to pan.
-- **Mesh points**: a sortable, groupable table with CSV export.
-- **Events**: the log of joins, drops, degradations and recoveries, plus an
-  alerts-per-hour chart.
-- **Node detail**: RTT, loss and availability history (15 min to 24 h), the
-  radio link, the path to the gate, a live 10-ping link test, and editable
-  labels.
-- **Recording**: click **● Record** in the title bar to capture every
-  connection state, one row per mesh point (plus the gate) on every probe
-  cycle. **Stop** opens a Save dialog for the CSV. If you cancel the dialog,
-  the recording stays available to save or discard from the title bar.
-  Closing the app during a recording asks you to save first. See
-  [Recording CSV columns](#recording-csv-columns).
-- **Desktop notifications** when a node drops or recovers while the app is in
-  the background.
-- **Ctrl+K** jumps to any node by IP, MAC or name. **Ctrl+1…5** switches views.
-- Dark and light themes. Animations are always on by default. Set
-  **Settings → Appearance → Animations** to *Follow system* to honor the
-  Windows animation-effects setting.
-
-Data (settings, labels, 24 h history, events) is stored in
-`%APPDATA%\MeshScope`. Use **Settings → Data folder** to open it.
-
-## Recording CSV columns
-
-The file is UTF-8 with a BOM, so Excel opens it directly, including Korean
-labels. Rows are written to disk as they're captured, so long recordings don't
-use up memory.
+Click **● Record** in the title bar while connected. Every poll writes one CSV
+row per mesh point. **Stop** opens a Save dialog. If you cancel it, the
+recording stays available to save or discard. Closing the app mid-recording
+asks you to save first. The file is UTF-8 with a BOM, so Excel opens it
+directly.
 
 | Column | Meaning |
 |---|---|
-| `timestamp`, `epoch_ms`, `cycle` | When the probe cycle ran (local time and Unix ms) and its sequence number |
-| `role` | `gate` or `point` |
-| `ip`, `mac`, `name`, `group` | Identity. `group` is the IP range the node falls in |
-| `status`, `reachable` | Online / degraded / unstable / offline, and whether this probe got any reply (1/0) |
-| `echo_sent`, `echo_received`, `probe_loss_pct` | This probe's raw echo counts and loss |
-| `rtt_avg_ms`, `rtt_min_ms`, `rtt_max_ms`, `jitter_ms` | This probe's round-trip times |
-| `loss_1min_pct`, `uptime_1h_pct`, `drops_1h`, `score` | Rolling health figures at that moment |
-| `rssi_dbm`, `tx_rate_mbps`, `rx_rate_mbps` | Radio telemetry (only with gate SSH enabled) |
-| `hops`, `via_ip` | Hops to the gate, and the next hop toward it |
-| `reasons` | Why the node isn't online (e.g. `Weak signal -83 dBm`) |
-| `event` | Any state change that happened in this cycle (e.g. `Stopped responding — link lost`) |
+| `timestamp`, `epoch_ms`, `poll` | When the gate was polled |
+| `gate`, `mesh_id` | Which gate and mesh |
+| `ip`, `mac`, `name` | The mesh point |
+| `link`, `via_ip`, `hops` | `direct` or `relayed`, and the path to the gate |
+| `status`, `quality` | Link level and 0–100 score |
+| `rssi_dbm`, `rssi_avg_dbm`, `noise_dbm`, `snr_db` | Signal |
+| `tx_rate_mbps`, `tx_mcs`, `rx_rate_mbps`, `rx_mcs`, `bandwidth_mhz`, `expected_throughput_mbps` | PHY rates |
+| `tx_throughput_kbps`, `rx_throughput_kbps` | Measured traffic since the last poll |
+| `tx_retry_pct`, `tx_fail_pct` | Retry and failure rate since the last poll |
+| `tx_packets`, `rx_packets`, `tx_retries`, `tx_failed` | Raw counters |
+| `inactive_ms`, `connected_s`, `peer_link`, `mesh_metric` | Link state |
+| `reasons`, `event` | Why a link is degraded, and any change that happened in this poll |
 
 ## Project layout
 
 ```
 electron/
-  main.cjs              window, IPC, notifications
+  main.cjs              window, IPC, notifications, save dialogs
   preload.cjs           the safe bridge the UI talks through
   monitor/
-    engine.cjs          discovery, probing, scoring, events, history
-    probe.cjs           system ping + ARP parsing (works on localized Windows)
-    gate.cjs            SSH telemetry from the gate (iw / dnsmasq parsers)
-    simulator.cjs       the demo mesh
-    settings.cjs        settings file + CIDR helpers
-    recorder.cjs        connection-state recording to CSV
+    ubus.cjs            OpenWrt /ubus JSON-RPC client (login, session, retries)
+    meshmon.cjs         polling, link quality, history, events
+    mockgate.cjs        simulated gate for demo mode (same API shapes)
+    recorder.cjs        CSV recording
+    settings.cjs        saved connection, recent gates, encrypted passwords
 src/
-  views/                Overview, Topology, Nodes, Events, Settings
-  components/           cards, charts, drawer, shell, primitives
-```
-
-## Development
-
-```bash
-npm run dev     # Vite dev server + Electron with hot reload
-npm run build   # type-check + production UI build
+  components/           title bar, connect panel, peer table, drawer, charts
 ```
 
 ## Troubleshooting
 
-- **No mesh points found.** Make sure this PC can `ping` the gate and one mesh
-  point from a terminal. Check that the subnet in Settings matches the gate's
-  DHCP range.
-- **Every node shows "MAC pending".** The PC isn't on the same layer-2 segment
-  as the mesh, so ARP can't see the nodes. Monitoring still works by IP. To
-  get MACs and hostnames, enable SSH telemetry.
-- **Signal shows "—".** RSSI only comes from the gate. Enable SSH telemetry.
+- **"Cannot reach …"**: this PC can't reach the gate. Check that the gate's web
+  page opens in a browser.
+- **"Gate rejected the admin username or password"**: use the same login as
+  the gate's web page.
+- **"Mesh ID … is not running on this gate"**: the error lists the mesh IDs
+  the gate does run. Pick one, or leave the field blank.
+- **No IP shown for a mesh point**: the gate had no DHCP lease or neighbour
+  entry matching its MAC. Radio stats still work.
+- **No relayed mesh points**: the gate's API may not allow reading the mesh
+  path table. Diagnostics lists this under *Not available on gate*.
