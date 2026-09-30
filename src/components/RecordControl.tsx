@@ -22,7 +22,7 @@ export function RecordControl() {
   const [st, setSt] = useState<RecState | null>(null);
   const [now, setNow] = useState(Date.now());
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState<{ path: string; rows: number } | null>(null);
+  const [saved, setSaved] = useState<{ path: string; rows: number; files: number; points: number } | null>(null);
   const { state } = useMesh();
   const canRecord = state?.status === 'connected' || state?.status === 'reconnecting';
 
@@ -52,7 +52,7 @@ export function RecordControl() {
   };
   const afterSave = (r: RecSaveResult) => {
     setSt(r.state);
-    if (r.saved && r.path) setSaved({ path: r.path, rows: r.rows ?? 0 });
+    if (r.saved && r.path) setSaved({ path: r.path, rows: r.rows ?? 0, files: r.files ?? 0, points: r.points ?? 0 });
   };
 
   if (!st) return null;
@@ -121,7 +121,7 @@ export function RecordControl() {
             >
               <span className="whitespace-nowrap font-semibold text-ink">Unsaved recording</span>
               <span className="tnum whitespace-nowrap text-ink-3">
-                {st.pending.rows.toLocaleString()} rows · {elapsed(st.pending.stoppedAt - st.pending.startedAt)}
+                {st.pending.points} pts · {st.pending.rows.toLocaleString()} rows · {elapsed(st.pending.stoppedAt - st.pending.startedAt)}
               </span>
               <button
                 disabled={busy}
@@ -171,10 +171,10 @@ export function RecordControl() {
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[13px] font-semibold">Recording saved</div>
-              <div className="tnum text-xs text-ink-3">{saved.rows.toLocaleString()} rows</div>
+              <div className="tnum text-xs text-ink-3">{saved.points} mesh point file{saved.points === 1 ? '' : 's'} + events · {saved.rows.toLocaleString()} rows</div>
               <div className="mono mt-1 truncate text-[11px] text-ink-2" title={saved.path}>{saved.path}</div>
               <button onClick={() => window.mesh.showFile(saved.path)} className="mt-2 flex items-center gap-1.5 text-xs font-medium text-accent hover:underline">
-                <FolderOpen size={13} /> Show in folder
+                <FolderOpen size={13} /> Open folder
               </button>
             </div>
             <button onClick={() => setSaved(null)} className="grid h-6 w-6 place-items-center rounded-md text-ink-3 hover:bg-panel-3 hover:text-ink">

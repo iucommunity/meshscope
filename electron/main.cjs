@@ -96,7 +96,7 @@ app.whenReady().then(() => {
   recorder = new Recorder(dir, (st) => send('rec:state', st));
   monitor = new MeshMonitor(dir, {
     onState: (s) => send('mesh:state', s),
-    onEvent: (ev) => { send('mesh:event', ev); notify(ev); },
+    onEvent: (ev) => { send('mesh:event', ev); notify(ev); recorder.logEvent(ev, monitor && monitor.gate); },
     onCycle: (c) => recorder.capture(c),
   });
 
@@ -130,7 +130,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('rec:save', () => promptSave());
   ipcMain.handle('rec:discard', () => recorder.discard());
-  ipcMain.handle('app:show-file', (_e, file) => { shell.showItemInFolder(file); return true; });
+  ipcMain.handle('app:show-file', (_e, file) => { shell.openPath(file); return true; });
 
   createWindow();
 
@@ -145,20 +145,22 @@ app.whenReady().then(() => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
-/** Native "Save as" for a stopped recording. Cancelling keeps it pending. */
+/**
+ * Native folder picker for a stopped recording; the recording is written as a
+ * folder of CSVs inside the chosen location. Cancelling keeps it pending.
+ */
 async function promptSave() {
   const st = recorder.state();
   if (!st.pending) return { saved: false, state: st };
-  const res = await dialog.showSaveDialog(win, {
-    title: 'Save connection recording',
-    defaultPath: path.join(app.getPath('documents'), st.pending.defaultName),
-    buttonLabel: 'Save recording',
-    filters: [{ name: 'CSV (comma-separated)', extensions: ['csv'] }],
-    properties: ['showOverwriteConfirmation'],
+  const res = await dialog.showOpenDialog(win, {
+    title: `Choose where to save “${st.pending.defaultName}”`,
+    defaultPath: app.getPath('documents'),
+    buttonLabel: 'Save recording here',
+    properties: ['openDirectory', 'createDirectory', 'promptToCreate'],
   });
-  if (res.canceled || !res.filePath) return { saved: false, state: recorder.state() };
+  if (res.canceled || !res.filePaths || !res.filePaths[0]) return { saved: false, state: recorder.state() };
   try {
-    const out = recorder.save(res.filePath);
+    const out = await recorder.save(res.filePaths[0], { combined: settings.get().recordCombined !== false });
     return { saved: true, ...out, state: recorder.state() };
   } catch (e) {
     dialog.showErrorBox('Could not save recording', String(e && e.message ? e.message : e));

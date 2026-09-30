@@ -21,6 +21,7 @@ const DEFAULTS = {
   remember: true,
   autoConnect: false,
   notifications: true,
+  recordCombined: true,  // also save all-points.csv next to the per-point files
   theme: 'dark',
   recent: [],          // [{ address, meshId, username, pollSec, meshKey?, password?, usedAt }]
 };
@@ -33,7 +34,7 @@ class Settings {
     try { raw = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { /* first run */ }
     this.value = {
       ...DEFAULTS,
-      ...pick(raw, ['remember', 'autoConnect', 'notifications', 'theme']),
+      ...pick(raw, ['remember', 'autoConnect', 'notifications', 'recordCombined', 'theme']),
       conn: this.open({ ...DEFAULT_CONN, ...(raw.conn || {}) }),
       recent: Array.isArray(raw.recent) ? raw.recent.map((r) => this.open(r)) : [],
     };
@@ -69,7 +70,7 @@ class Settings {
   }
 
   update(patch) {
-    this.value = { ...this.value, ...pick(patch, ['remember', 'autoConnect', 'notifications', 'theme']) };
+    this.value = { ...this.value, ...pick(patch, ['remember', 'autoConnect', 'notifications', 'recordCombined', 'theme']) };
     if (patch.conn) this.value.conn = { ...this.value.conn, ...patch.conn };
     this.write();
     return this.value;

@@ -83,11 +83,33 @@ don't flap. Lost and restored links are reported immediately.
 
 ## Recording
 
-Click **● Record** in the title bar while connected. Every poll writes one CSV
-row per mesh point. **Stop** opens a Save dialog. If you cancel it, the
-recording stays available to save or discard. Closing the app mid-recording
-asks you to save first. The file is UTF-8 with a BOM, so Excel opens it
-directly.
+Click **● Record** in the title bar while connected. **Stop** asks where to
+save and writes a folder of CSV files there:
+
+```
+HaLowMesh_2026-09-30_10-20-33/
+  192.168.100.11_north-tower.csv     one file per mesh point
+  192.168.100.12_north-pump-01.csv
+  ...
+  events.csv                         every link change across the mesh
+  all-points.csv                     all mesh points combined (optional)
+```
+
+- **One file per mesh point.** Each file has one row per poll, so it's easy to
+  chart in Excel. Files are keyed by MAC: if a mesh point's IP changes during
+  the recording, it stays in the same file, and the `ip` column shows the
+  change. A mesh point that joins partway through gets a file starting when
+  it joined.
+- **`events.csv`** records every link change: joined, lost, restored,
+  degraded, recovered, and gate contact lost or restored.
+- **`all-points.csv`** is on by default. Turn it off under
+  **Preferences → Combined CSV in recordings**.
+- If you cancel the folder dialog, the recording stays available to save or
+  discard. Closing the app mid-recording asks you to save first.
+- Files are UTF-8 with a BOM, so Excel opens them directly, including Korean
+  names.
+
+Mesh point files and `all-points.csv` share these columns:
 
 | Column | Meaning |
 |---|---|
@@ -103,6 +125,8 @@ directly.
 | `tx_packets`, `rx_packets`, `tx_retries`, `tx_failed` | Raw counters |
 | `inactive_ms`, `connected_s`, `peer_link`, `mesh_metric` | Link state |
 | `reasons`, `event` | Why a link is degraded, and any change that happened in this poll |
+
+`events.csv` columns: `timestamp`, `epoch_ms`, `gate`, `mesh_id`, `ip`, `mac`, `name`, `kind`, `severity`, `message`.
 
 ## Project layout
 

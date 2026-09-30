@@ -135,6 +135,7 @@ export interface Settings {
   remember: boolean;
   autoConnect: boolean;
   notifications: boolean;
+  recordCombined: boolean;
   theme: 'dark' | 'light';
   recent: (Conn & { usedAt: number })[];
 }
@@ -154,13 +155,16 @@ export interface RecState {
   rows: number;
   cycles: number;
   nodes: number;
-  pending: { startedAt: number; stoppedAt: number; rows: number; defaultName: string } | null;
+  pending: { startedAt: number; stoppedAt: number; rows: number; points: number; defaultName: string } | null;
 }
 
 export interface RecSaveResult {
   saved: boolean;
   path?: string;
   rows?: number;
+  files?: number;
+  points?: number;
+  events?: number;
   error?: string;
   state: RecState;
 }

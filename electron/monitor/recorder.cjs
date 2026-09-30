@@ -1,12 +1,18 @@
 'use strict';
 /**
- * Records the gate's view of every mesh point on each poll to CSV. Rows
- * stream to a temp file as they are captured, so a recording can run for
- * days without growing memory; stopping hands the file to the caller to save
- * wherever the user picks.
+ * Records the gate's view of every mesh point on each poll. While recording,
+ * rows stream to temp files (so a recording can run for days without growing
+ * memory). Saving writes a folder:
+ *
+ *   <mesh>_<start>/
+ *     192.168.100.11_north-tower.csv   one file per mesh point (keyed by MAC)
+ *     ...
+ *     events.csv                       every link change across the mesh
+ *     all-points.csv                   everything combined (optional)
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const readline = require('node:readline');
 
 const COLUMNS = [
   'timestamp', 'epoch_ms', 'poll', 'gate', 'mesh_id', 'ip', 'mac', 'name', 'link', 'via_ip', 'hops',
@@ -16,6 +22,8 @@ const COLUMNS = [
   'tx_packets', 'rx_packets', 'tx_retries', 'tx_failed', 'inactive_ms', 'connected_s', 'peer_link', 'mesh_metric',
   'reasons', 'event',
 ];
+const EVENT_COLUMNS = ['timestamp', 'epoch_ms', 'gate', 'mesh_id', 'ip', 'mac', 'name', 'kind', 'severity', 'message'];
+const BOM = '﻿';
 
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 function localTime(ms) {
@@ -24,12 +32,21 @@ function localTime(ms) {
 }
 function fileStamp(ms) {
   const d = new Date(ms);
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
 }
 function cell(v) {
   if (v === null || v === undefined) return '';
   const s = String(v);
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+/** Windows-safe file name part. */
+const safe = (s) => String(s).replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-').replace(/\s+/g, '_').replace(/^[.-]+|[.]+$/g, '').slice(0, 60);
+
+function endStream(stream) {
+  return new Promise((resolve, reject) => {
+    stream.on('error', reject);
+    stream.end(resolve);
+  });
 }
 
 class Recorder {
@@ -42,19 +59,24 @@ class Recorder {
 
   reset() {
     this.active = false;
-    this.pending = null;      // finished but not yet saved: { file, startedAt, stoppedAt, rows }
-    this.stream = null;
-    this.file = null;
+    this.pending = null;      // finished, not yet saved
+    this.rowsStream = null;
+    this.eventsStream = null;
+    this.rowsFile = null;
+    this.eventsFile = null;
     this.startedAt = 0;
     this.rows = 0;
+    this.eventCount = 0;
     this.polls = 0;
-    this.nodes = new Set();
+    this.points = new Map();  // mac -> { ip, name, rows }
+    this.meshId = null;
+    this.gate = null;
   }
 
   /** Temp files from a crash or a force-quit are not recoverable state — drop them. */
   cleanupStale() {
     try {
-      for (const f of fs.readdirSync(this.dir)) if (f.endsWith('.csv.part')) fs.rmSync(path.join(this.dir, f), { force: true });
+      for (const f of fs.readdirSync(this.dir)) if (f.endsWith('.part')) fs.rmSync(path.join(this.dir, f), { force: true });
     } catch { /* no dir yet */ }
   }
 
@@ -65,92 +87,150 @@ class Recorder {
       startedAt: this.startedAt,
       rows: p ? p.rows : this.rows,
       cycles: this.polls,
-      nodes: this.nodes.size,
-      pending: p ? { startedAt: p.startedAt, stoppedAt: p.stoppedAt, rows: p.rows, defaultName: this.defaultName(p) } : null,
+      nodes: this.points.size,
+      pending: p ? { startedAt: p.startedAt, stoppedAt: p.stoppedAt, rows: p.rows, points: this.points.size, defaultName: this.folderName(p) } : null,
     };
   }
 
-  defaultName(p) {
-    const mesh = (p.meshId || 'mesh').replace(/[^\w.-]+/g, '_');
-    return `meshscope-${mesh}-${fileStamp(p.startedAt)}_to_${fileStamp(p.stoppedAt).slice(9)}.csv`;
+  folderName(p) {
+    return `${safe(p.meshId || 'mesh')}_${fileStamp(p.startedAt)}`;
   }
 
   start() {
     if (this.active) return this.state();
     if (this.pending) this.discard();
     fs.mkdirSync(this.dir, { recursive: true });
+    this.reset();
     this.startedAt = Date.now();
-    this.file = path.join(this.dir, `rec-${fileStamp(this.startedAt)}.csv.part`);
-    this.stream = fs.createWriteStream(this.file, { encoding: 'utf8' });
-    // BOM so Excel opens UTF-8 (e.g. Korean labels) correctly.
-    this.stream.write('﻿' + COLUMNS.join(',') + '\r\n');
+    const base = path.join(this.dir, `rec-${fileStamp(this.startedAt)}`);
+    this.rowsFile = `${base}.rows.part`;
+    this.eventsFile = `${base}.events.part`;
+    this.rowsStream = fs.createWriteStream(this.rowsFile, { encoding: 'utf8' });
+    this.eventsStream = fs.createWriteStream(this.eventsFile, { encoding: 'utf8' });
     this.active = true;
-    this.rows = 0;
-    this.polls = 0;
-    this.nodes = new Set();
-    this.meshId = null;
     this.onChange(this.state());
     return this.state();
   }
 
   /** Called by the monitor after every poll of the gate. */
   capture({ ts, poll, gate, peers, events }) {
-    if (!this.active || !this.stream || !gate) return;
+    if (!this.active || !this.rowsStream || !gate) return;
     this.meshId = gate.meshId;
+    this.gate = gate;
+    // events.csv is fed by logEvent(); here events only annotate their rows.
     const evBy = new Map();
     for (const e of events || []) evBy.set(e.mac, [evBy.get(e.mac), e.message].filter(Boolean).join(' | '));
     const time = localTime(ts);
-    const lines = [];
-    const gateEvent = evBy.get('gate');
-    if (gateEvent) {
-      lines.push([time, ts, poll, gate.address, gate.meshId, '', gate.bssid || '', 'gate', 'gate', ...Array(COLUMNS.length - 10).fill(''), gateEvent]);
-    }
+    let out = '';
     for (const p of peers) {
-      this.nodes.add(p.mac);
-      lines.push([
-        time, ts, poll, gate.address, gate.meshId, p.ip, p.mac, p.label || p.hostname || '',
+      const name = p.label || p.hostname || '';
+      const pt = this.points.get(p.mac);
+      if (!pt) this.points.set(p.mac, { ip: p.ip, name, rows: 1 });
+      else {
+        pt.rows++;
+        if (!pt.ip && p.ip) pt.ip = p.ip;   // file is named after the first IP seen
+        if (name) pt.name = name;
+      }
+      const row = [
+        time, ts, poll, gate.address, gate.meshId, p.ip, p.mac, name,
         p.direct ? 'direct' : 'relayed', p.viaIp || '', p.hops,
         p.status, p.quality, p.rssi, p.rssiAvg, p.noise, p.snr,
         p.txRate, p.txMcs, p.rxRate, p.rxMcs, p.bw, p.expectedThr,
         p.txKbps, p.rxKbps, p.retryPct, p.failPct,
         p.txPackets, p.rxPackets, p.txRetries, p.txFailed, p.inactiveMs, p.connectedSec, p.plink, p.metric,
         (p.reasons || []).join('; '), evBy.get(p.mac) || '',
-      ]);
+      ];
+      // Tag each temp row with its MAC so saving can split without parsing CSV.
+      out += `${p.mac}\t${row.map(cell).join(',')}\r\n`;
     }
-    if (lines.length) this.stream.write(lines.map((l) => l.map(cell).join(',')).join('\r\n') + '\r\n');
-    this.rows += lines.length;
+    if (out) this.rowsStream.write(out);
+    this.rows += peers.length;
     this.polls++;
     this.onChange(this.state());
   }
 
-  /** Stop capturing. The recording becomes `pending` until saved or discarded. */
+  /**
+   * Every monitor event goes to events.csv — including ones between polls,
+   * like losing contact with the gate.
+   */
+  logEvent(e, gate) {
+    if (!this.active || !this.eventsStream) return;
+    const g = gate || this.gate || {};
+    this.eventsStream.write(
+      [localTime(e.ts), e.ts, g.address, g.meshId, e.ip, e.mac === 'gate' ? g.bssid || '' : e.mac, e.mac === 'gate' ? 'gate' : e.name, e.kind, e.severity, e.message]
+        .map(cell).join(',') + '\r\n',
+    );
+    this.eventCount++;
+  }
+
+  /** Stop capturing. The recording stays `pending` until saved or discarded. */
   async stop() {
     if (!this.active) return this.state();
     this.active = false;
-    const stream = this.stream;
-    this.stream = null;
-    await new Promise((resolve) => stream.end(resolve));
-    this.pending = { file: this.file, startedAt: this.startedAt, stoppedAt: Date.now(), rows: this.rows, meshId: this.meshId };
+    await Promise.all([endStream(this.rowsStream), endStream(this.eventsStream)]);
+    this.rowsStream = null;
+    this.eventsStream = null;
+    this.pending = { startedAt: this.startedAt, stoppedAt: Date.now(), rows: this.rows, meshId: this.meshId };
     this.onChange(this.state());
     return this.state();
   }
 
-  save(target) {
+  /** Write the recording folder inside `parentDir`. */
+  async save(parentDir, { combined = true } = {}) {
     if (!this.pending) throw new Error('Nothing to save');
-    fs.copyFileSync(this.pending.file, target);
-    const rows = this.pending.rows;
-    fs.rmSync(this.pending.file, { force: true });
+    let folder = path.join(parentDir, this.folderName(this.pending));
+    for (let i = 2; fs.existsSync(folder); i++) folder = path.join(parentDir, `${this.folderName(this.pending)} (${i})`);
+    fs.mkdirSync(folder, { recursive: true });
+
+    const header = BOM + COLUMNS.join(',') + '\r\n';
+    const used = new Set();
+    const writers = new Map();
+    for (const [mac, pt] of this.points) {
+      let name = safe(`${pt.ip || 'no-ip'}_${pt.name || mac.replace(/:/g, '')}`);
+      if (used.has(name.toLowerCase())) name = safe(`${name}_${mac.replace(/:/g, '').slice(-6)}`);
+      used.add(name.toLowerCase());
+      const w = fs.createWriteStream(path.join(folder, `${name}.csv`), { encoding: 'utf8' });
+      w.write(header);
+      writers.set(mac, w);
+    }
+    const all = combined ? fs.createWriteStream(path.join(folder, 'all-points.csv'), { encoding: 'utf8' }) : null;
+    if (all) all.write(header);
+
+    const rl = readline.createInterface({ input: fs.createReadStream(this.rowsFile, { encoding: 'utf8' }), crlfDelay: Infinity });
+    for await (const line of rl) {
+      if (!line) continue;
+      const tab = line.indexOf('\t');
+      const mac = line.slice(0, tab);
+      const row = line.slice(tab + 1) + '\r\n';
+      const w = writers.get(mac);
+      if (w && !w.write(row)) await new Promise((r) => w.once('drain', r));
+      if (all && !all.write(row)) await new Promise((r) => all.once('drain', r));
+    }
+
+    const events = fs.createWriteStream(path.join(folder, 'events.csv'), { encoding: 'utf8' });
+    events.write(BOM + EVENT_COLUMNS.join(',') + '\r\n');
+    events.write(fs.readFileSync(this.eventsFile, 'utf8'));
+
+    await Promise.all([...writers.values(), events, ...(all ? [all] : [])].map(endStream));
+    const result = { path: folder, rows: this.pending.rows, files: writers.size + 1 + (all ? 1 : 0), points: writers.size, events: this.eventCount };
+    this.removeTemp();
     this.reset();
     this.onChange(this.state());
-    return { path: target, rows };
+    return result;
+  }
+
+  removeTemp() {
+    for (const f of [this.rowsFile, this.eventsFile]) if (f) fs.rmSync(f, { force: true });
   }
 
   discard() {
-    if (this.pending) fs.rmSync(this.pending.file, { force: true });
+    if (this.rowsStream) this.rowsStream.destroy();
+    if (this.eventsStream) this.eventsStream.destroy();
+    this.removeTemp();
     this.reset();
     this.onChange(this.state());
     return this.state();
   }
 }
 
-module.exports = { Recorder, COLUMNS };
+module.exports = { Recorder, COLUMNS, EVENT_COLUMNS };

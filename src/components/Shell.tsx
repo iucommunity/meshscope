@@ -81,6 +81,10 @@ function PrefsMenu() {
                   <Toggle checked={settings.notifications} onChange={(v) => update({ notifications: v })} />
                 </div>
                 <div className="flex items-center gap-3 text-xs">
+                  <span className="flex-1 text-ink-2">Combined CSV in recordings<div className="text-[11px] text-ink-3">Also save all-points.csv beside the per-point files</div></span>
+                  <Toggle checked={settings.recordCombined} onChange={(v) => update({ recordCombined: v })} />
+                </div>
+                <div className="flex items-center gap-3 text-xs">
                   <span className="flex-1 text-ink-2">Connect on launch<div className="text-[11px] text-ink-3">Reconnect to the last gate automatically</div></span>
                   <Toggle checked={settings.autoConnect} onChange={(v) => update({ autoConnect: v })} />
                 </div>
