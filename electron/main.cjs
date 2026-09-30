@@ -1,6 +1,6 @@
 'use strict';
 const path = require('node:path');
-const { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, session, shell } = require('electron');
 const { Settings } = require('./monitor/settings.cjs');
 const { MeshMonitor } = require('./monitor/meshmon.cjs');
 const { Recorder } = require('./monitor/recorder.cjs');
@@ -59,6 +59,7 @@ function createWindow() {
     show: false,
     backgroundColor: dark ? '#0c0c0e' : '#f3f3f0',
     title: 'MeshScope',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
     titleBarStyle: 'hidden',
     titleBarOverlay: process.platform === 'darwin' ? undefined : OVERLAY[dark ? 'dark' : 'light'],
     trafficLightPosition: { x: 16, y: 16 },
@@ -67,6 +68,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,   // Chromium would download dictionaries from the internet
     },
   });
   win.once('ready-to-show', () => win.show());
@@ -84,7 +86,27 @@ function createWindow() {
   win.on('closed', () => { win = null; });
 }
 
+/**
+ * Fully local: the UI is served from disk and never needs the network. Gate
+ * traffic goes through the main process (Node http), not through Chromium, so
+ * any request the renderer makes to a remote host is blocked and logged.
+ */
+function lockToLocal() {
+  const allowed = (url) =>
+    /^(file|devtools|chrome|chrome-extension|data|blob):/i.test(url) ||
+    (DEV && /^(https?|wss?):\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(url));
+  session.defaultSession.webRequest.onBeforeRequest((details, cb) => {
+    if (allowed(details.url)) return cb({});
+    console.warn('[offline] blocked renderer request:', details.url);
+    cb({ cancel: true });
+  });
+  session.defaultSession.setSpellCheckerEnabled(false);
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'notifications' || permission === 'clipboard-sanitized-write'));
+}
+
 app.whenReady().then(() => {
+  lockToLocal();
+  if (!DEV) Menu.setApplicationMenu(null);   // default menu only links to electronjs.org
   const dir = app.getPath('userData');
   const crypto = safeStorage.isEncryptionAvailable()
     ? {

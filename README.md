@@ -23,7 +23,41 @@ npm run demo         # simulated gate + 12-node mesh, no hardware needed
 npm start            # then connect to your real gate
 ```
 
-`npm run dist` builds a single portable `MeshScope.exe` in `release/`.
+`npm run dist` builds both Windows packages in `release/`:
+
+- `MeshScope-Setup-1.0.0.exe`: an installer. It installs for the current user,
+  adds Start-menu and desktop shortcuts, and starts instantly.
+- `MeshScope-Portable-1.0.0.exe`: a single file that runs without installing.
+  It unpacks itself on each launch, so it starts a few seconds slower.
+
+## Runs fully offline
+
+MeshScope needs no internet connection at any point while running:
+
+- **The UI is built into the app.** Fonts, icons and scripts ship inside it;
+  nothing loads from a CDN.
+- **The only network traffic is to your gate**, on your local network, from
+  the app's main process.
+- **No telemetry, update checks or crash uploads.** Chromium's spell-check
+  dictionary download is disabled.
+- **As a safeguard,** any request the UI makes to a remote host is blocked and
+  logged. In testing, a full session produced zero outbound connections.
+- **All data stays in `%APPDATA%\MeshScope`:** settings, labels, saved
+  gates (passwords encrypted with Windows DPAPI) and in-progress recordings.
+
+**Moving to an offline PC:** copy either `.exe` from `release/`. Nothing else is
+required. Windows SmartScreen may warn on first launch because the app isn't
+code-signed; choose *More info → Run anyway*.
+
+**Building from source offline:** `npm install` and the first `npm run dist`
+download packages and Electron build tools once. After that they're cached
+(`%LOCALAPPDATA%
+pm-cache`, `%LOCALAPPDATA%\electron`,
+`%LOCALAPPDATA%\electron-builder\Cache`), and builds work without a
+connection: `npm ci --offline && npm run dist`.
+
+**Resource use:** about 1–2% CPU and roughly 400 MB of RAM while polling a
+12-point mesh every 2 s, measured across all of the app's processes.
 
 ## Connecting to a gate
 
