@@ -221,6 +221,8 @@ async function captureViews(dir) {
   const js = (code) => win.webContents.executeJavaScript(code);
   const shot = async (name) => fs.writeFileSync(path.join(dir, `${name}.png`), (await win.webContents.capturePage()).toPNG());
   fs.mkdirSync(dir, { recursive: true });
+  // A capture window is often behind other windows; don't let Chromium pause its animations.
+  win.webContents.setBackgroundThrottling(false);
   await wait(Number(process.env.CAPTURE_WARMUP || 15000));
   await shot('main');
   await js(`document.querySelector('[data-peer]')?.click()`);

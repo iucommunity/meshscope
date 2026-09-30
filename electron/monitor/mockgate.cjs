@@ -7,6 +7,8 @@
  * Mesh ID "HaLowMesh", passphrase "halow1234", admin root / heltec.org.
  */
 const MESH_ID = 'HaLowMesh';
+// Functions a LuCI admin session is not granted (see rpcd acl.d); the real HT-H7608 refuses these too.
+const DENIED = new Set(['iwinfo.devices']);
 const MESH_KEY = 'halow1234';
 const GATE_MAC = '9c:65:f9:10:00:01';
 
@@ -78,6 +80,7 @@ class MockGate {
   }
 
   remember(call, args, reply) {
+    if (call === 'session.access') return;
     this.log.push({ ts: Date.now(), ms: 2 + Math.round(this.rand() * 20), call, args, reply: { jsonrpc: '2.0', result: [0, reply] } });
     if (this.log.length > 40) this.log.shift();
   }
@@ -87,14 +90,31 @@ class MockGate {
       const { UbusError } = require('./ubus.cjs');
       throw new UbusError('Gate rejected the admin username or password (demo: root / heltec.org)', 6, 'auth');
     }
+    this.session = 'demo';
     return { ubus_rpc_session: 'demo' };
   }
 
-  async tryCall(object, method, args) { return this.call(object, method, args); }
+  async tryCall(object, method, args) {
+    const key = `${object}.${method}`;
+    if (this.unavailable.has(key)) return null;
+    try {
+      return await this.call(object, method, args);
+    } catch (e) {
+      this.unavailable.add(key);
+      return null;
+    }
+  }
 
   async call(object, method, args = {}) {
     await new Promise((r) => setTimeout(r, 15 + this.rand() * 40));
-    const reply = this.answer(`${object}.${method}`, args);
+    const key = `${object}.${method}`;
+    // Like real LuCI: a root login is still limited to what the rpcd ACLs grant.
+    if (DENIED.has(key)) {
+      this.log.push({ ts: Date.now(), ms: 3, call: key, args, reply: { jsonrpc: '2.0', error: { code: -32002, message: 'Access denied' } } });
+      const { UbusError } = require('./ubus.cjs');
+      throw new UbusError('Access denied', -32002, 'denied');
+    }
+    const reply = this.answer(key, args);
     this.remember(`${object}.${method}`, args, reply);
     return reply;
   }
@@ -112,6 +132,29 @@ class MockGate {
         return { localtime: Math.floor(t), uptime: Math.floor(t - this.t0) + 86400 * 3 + 5000, load: [9000, 7200, 6100], memory: { total: 134217728, free: 52428800, shared: 1048576, buffered: 4194304 } };
       case 'iwinfo.devices':
         return { devices: ['wlan0', 'phy0-ap0'] };
+      case 'session.access':
+        return { access: !DENIED.has(`${args.object}.${args.function}`) };
+      case 'luci-rpc.getWirelessDevices':
+        return {
+          radio1: {
+            up: true, pending: false, autostart: true, disabled: false, retry_setup_failed: false,
+            config: { type: 'morse', channel: '28', bw: '4', country: 'US' },
+            interfaces: [{
+              section: 'mesh0', ifname: 'wlan0', vlans: [], stations: [],
+              config: { mode: 'mesh', mesh_id: MESH_ID, encryption: 'sae', key: MESH_KEY, network: ['lan'], mesh_fwding: '1' },
+              iwinfo: this.answer('iwinfo.info', { device: 'wlan0' }),
+            }],
+          },
+          radio0: {
+            up: true, pending: false, autostart: true, disabled: false, retry_setup_failed: false,
+            config: { type: 'mac80211', channel: '6', htmode: 'HT20', country: 'US' },
+            interfaces: [{
+              section: 'ap2g', ifname: 'phy0-ap0', vlans: [], stations: [],
+              config: { mode: 'ap', ssid: 'HT-H7608-2G', encryption: 'psk2', key: 'heltec.org', network: ['lan'] },
+              iwinfo: this.answer('iwinfo.info', { device: 'phy0-ap0' }),
+            }],
+          },
+        };
       case 'iwinfo.info':
         if (args.device === 'wlan0') {
           return {

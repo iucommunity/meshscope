@@ -87,7 +87,8 @@ same web API (`/ubus`) the browser page uses, then reads:
 
 | Data | Source on the gate |
 |---|---|
-| Mesh interface, mesh ID, channel, frequency, TX power, noise floor | `iwinfo info` |
+| Mesh interface, mesh ID, channel, config | `luci-rpc getWirelessDevices` (the call LuCI's own Wireless page uses), with `iwinfo devices` as a fallback |
+| Live channel, frequency, TX power, noise floor | `iwinfo info`, if the login is allowed it |
 | Per-peer signal, noise, TX/RX rate, MCS, bandwidth, packets, retries, failures, inactive and connected time, peer-link state | `iwinfo assoclist` |
 | Mesh point IP addresses and hostnames | `luci-rpc getDHCPLeases` / `getHostHints` |
 | Relayed (multi-hop) mesh points and path metrics | `iw dev <mesh> mpath dump`, if the gate allows it |
@@ -180,7 +181,12 @@ src/
 
 ## Troubleshooting
 
-- **"Cannot reach …"**: this PC can't reach the gate. Check that the gate's web
+- **"Access denied" / "did not let this login read …"**: logging in as `root`
+  doesn't unlock every API function. OpenWrt only allows what LuCI's
+  permission files grant. MeshScope uses only calls LuCI's own pages use.
+  **Diagnostics** lists which calls this login may make, so you can see
+  exactly what's refused.
+- **"Cannot reach …": this PC can't reach the gate. Check that the gate's web
   page opens in a browser.
 - **"Gate rejected the admin username or password"**: use the same login as
   the gate's web page.

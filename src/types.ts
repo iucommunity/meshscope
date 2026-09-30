@@ -146,6 +146,7 @@ export interface Diagnostics {
   base: string | null;
   device: string | null;
   unavailable: string[];
+  permissions: { call: string; access: boolean | null; role: string }[] | null;
   log: { ts: number; ms: number; call: string; args: unknown; reply: unknown }[];
 }
 

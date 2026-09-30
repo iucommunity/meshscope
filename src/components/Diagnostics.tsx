@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, ChevronRight, ClipboardCopy, RefreshCw, Stethoscope, X } from 'lucide-react';
+import { Check, ChevronRight, CircleHelp, ClipboardCopy, RefreshCw, ShieldCheck, ShieldX, Stethoscope, X } from 'lucide-react';
 import { useMesh } from '../hooks/useMesh';
 import type { Diagnostics as Diag } from '../types';
 import { clock } from '../lib/format';
@@ -63,6 +63,20 @@ export function DiagnosticsModal() {
                 <div><div className="text-[10px] uppercase tracking-[.08em] text-ink-3">Mesh interface</div><div className="mono mt-0.5">{diag.device ?? '—'}</div></div>
                 <div><div className="text-[10px] uppercase tracking-[.08em] text-ink-3">Not available on gate</div><div className="mono mt-0.5 truncate text-ink-2" title={diag.unavailable.join(', ')}>{diag.unavailable.length ? diag.unavailable.join(', ') : 'none'}</div></div>
                 {diag.error && <div className="col-span-4 rounded-lg px-3 py-2 text-crit-ink" style={{ background: 'color-mix(in oklab, var(--crit) 10%, transparent)' }}>{diag.error}</div>}
+              </div>
+            )}
+            {diag?.permissions && (
+              <div className="border-b border-line px-5 py-3">
+                <div className="mb-2 text-[10px] font-semibold uppercase tracking-[.12em] text-ink-3">What this login may read on the gate</div>
+                <div className="grid grid-cols-2 gap-x-6 gap-y-1">
+                  {diag.permissions.map((p) => (
+                    <div key={p.call} className="flex items-center gap-2 text-xs">
+                      {p.access === true ? <ShieldCheck size={13} className="shrink-0 text-good" /> : p.access === false ? <ShieldX size={13} className="shrink-0 text-crit-ink" /> : <CircleHelp size={13} className="shrink-0 text-ink-3" />}
+                      <span className="mono shrink-0">{p.call}</span>
+                      <span className="truncate text-[11px] text-ink-3">{p.role}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
             <div className="scroll flex-1 p-2">
