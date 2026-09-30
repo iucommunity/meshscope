@@ -151,21 +151,21 @@ class MeshMonitor {
   /** Find the 802.11s interface running the requested mesh ID and check the passphrase. */
   async identify() {
     const c = this.client;
-    const devs = (await c.call('iwinfo', 'devices')).devices || [];
-    if (!devs.length) throw new Error('The gate reports no wireless interfaces');
-    const infos = await Promise.all(devs.map(async (d) => ({ device: d, info: (await c.tryCall('iwinfo', 'info', { device: d })) || {} })));
-    const meshes = infos.filter((x) => /mesh/i.test(x.info.mode || ''));
+    // iwinfo.devices is not granted to LuCI logins, so query the HaLow mesh interface directly.
+    // iwinfo.info returns a single object — wrap it so the checks below can treat it as a list.
+    const infos = [{ ...((await c.call('iwinfo', 'info', { device: 'wlan0' })) || {}), device: 'wlan0' }];
+    const meshes = infos.filter((x) => /mesh/i.test(x.mode || ''));
     if (!meshes.length) {
-      const modes = infos.map((x) => `${x.device}: ${x.info.mode || '?'}`).join(', ');
+      const modes = infos.map((x) => `${x.device}: ${x.mode || '?'}`).join(', ');
       throw new Error(`No 802.11s mesh interface on this gate (found ${modes}). Is it configured as Mesh Gate?`);
     }
     const wanted = String(this.conn.meshId || '').trim();
-    const pick = wanted ? meshes.find((m) => m.info.ssid === wanted) : meshes[0];
+    const pick = wanted ? meshes.find((m) => m.ssid === wanted) : meshes[0];
     if (!pick) {
-      throw new Error(`Mesh ID “${wanted}” is not running on this gate. It runs: ${meshes.map((m) => `“${m.info.ssid}”`).join(', ')}`);
+      throw new Error(`Mesh ID “${wanted}” is not running on this gate. It runs: ${meshes.map((m) => `“${m.ssid}”`).join(', ')}`);
     }
     this.device = pick.device;
-    const info = pick.info;
+    const info = pick;
 
     // Passphrase check against the gate's wireless config (read-only).
     let keyCheck = 'not-entered';
@@ -213,8 +213,8 @@ class MeshMonitor {
     const now = Date.now();
     const slow = first || this.polls % SLOW_EVERY === 0;
     const [info, assoc, extra] = await Promise.all([
-      c.call('iwinfo', 'info', { device: this.device }),
-      c.call('iwinfo', 'assoclist', { device: this.device }),
+      c.call('iwinfo', 'info', { "device": "wlan0" }),
+      c.call('iwinfo', 'assoclist', { "device": "wlan0" }),
       slow ? this.pollSlow() : Promise.resolve(null),
     ]);
     if (!this.client) return;   // disconnected meanwhile
