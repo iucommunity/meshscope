@@ -71,8 +71,7 @@ const COLS: Col[] = [
   { id: 'status', label: 'Link', w: 'w-[108px]', sort: (p) => LINK[p.status].rank },
   { id: 'ip', label: 'Mesh point', w: 'min-w-[190px]', sort: (p) => ipKey(p.ip) },
   { id: 'quality', label: 'Quality', w: 'w-[168px]', sort: (p) => p.quality ?? -1, title: 'Composite of SNR, TX retries and failures (0–100)' },
-  { id: 'rssi', label: 'RSSI', w: 'w-[84px]', sort: (p) => p.rssi ?? -999, right: true, title: 'Received signal strength at the gate (dBm)' },
-  { id: 'snr', label: 'SNR', w: 'w-[64px]', sort: (p) => p.snr ?? -999, right: true, title: 'Signal-to-noise ratio (dB)' },
+  { id: 'snr', label: 'Signal / Noise', w: 'w-[148px]', sort: (p) => p.snr ?? -999, right: true, title: 'Received signal and noise at the gate (dBm). Hover a row for its SNR; sorting orders by SNR.' },
   { id: 'tx', label: 'TX rate', w: 'w-[118px]', sort: (p) => p.txRate ?? -1, right: true, title: 'Gate → mesh point PHY rate (Mb/s), MCS and bandwidth' },
   { id: 'rx', label: 'RX rate', w: 'w-[92px]', sort: (p) => p.rxRate ?? -1, right: true, title: 'Mesh point → gate PHY rate (Mb/s) and MCS' },
   { id: 'thr', label: 'Traffic ↑ / ↓', w: 'w-[112px]', sort: (p) => (p.txKbps ?? 0) + (p.rxKbps ?? 0), right: true, title: 'Measured throughput over the last poll' },
@@ -105,7 +104,7 @@ function Row({ p, onOpen, index }: { p: Peer; onOpen: (mac: string) => void; ind
         </div>
       </td>
       {relayed ? (
-        <td colSpan={8} className="border-b border-line px-3 py-2.5 text-xs text-ink-3" title="The gate has no direct radio link to this point; its signal and rates are only visible to its relay.">
+        <td colSpan={7} className="border-b border-line px-3 py-2.5 text-xs text-ink-3" title="The gate has no direct radio link to this point; its signal and rates are only visible to its relay.">
           <span className="flex items-center gap-1.5 whitespace-nowrap">
             <GitBranch size={13} className="shrink-0" /> Reached through <span className="mono text-ink-2">{p.viaIp ?? 'a relay'}</span>
             <span>· {p.hops} hops</span>
@@ -114,7 +113,7 @@ function Row({ p, onOpen, index }: { p: Peer; onOpen: (mac: string) => void; ind
           </span>
         </td>
       ) : lost ? (
-        <td colSpan={8} className="border-b border-line px-3 py-2.5 text-xs text-crit-ink">
+        <td colSpan={7} className="border-b border-line px-3 py-2.5 text-xs text-crit-ink">
           <span className="flex items-center gap-1.5"><WifiOff size={13} /> Not in the gate’s peer list · last seen {ago(p.lastSeen)}</span>
         </td>
       ) : (
@@ -127,13 +126,17 @@ function Row({ p, onOpen, index }: { p: Peer; onOpen: (mac: string) => void; ind
               </div>
             </div>
           </td>
-          <td className="border-b border-line px-3 py-2.5 text-right">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="tnum">{fmtDb(p.rssi)}</span>
+          <td className="tnum border-b border-line px-3 py-2.5 text-right" title={p.snr !== null ? `SNR ${Math.round(p.snr)} dB` : undefined}>
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
               <SignalBars rssi={p.rssi} />
+              <span>
+                <span className="font-semibold" style={{ color: snrColor(p.snr) }}>{fmtDb(p.rssi)}</span>
+                <span className="text-ink-3"> / </span>
+                <span className="text-ink-2">{fmtDb(p.noise)}</span>
+                <span className="ml-0.5 text-[10px] text-ink-3">dBm</span>
+              </span>
             </span>
           </td>
-          <td className="tnum border-b border-line px-3 py-2.5 text-right font-semibold" style={{ color: snrColor(p.snr) }}>{fmtDb(p.snr)}</td>
           <td className="tnum border-b border-line px-3 py-2 text-right">
             <div>{fmtRate(p.txRate)}</div>
             <div className="whitespace-nowrap text-[10px] text-ink-3">{p.txMcs !== null ? `MCS ${p.txMcs}` : ''}{p.bw ? ` · ${p.bw} MHz` : ''}</div>
