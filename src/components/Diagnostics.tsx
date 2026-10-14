@@ -11,11 +11,14 @@ import { Button, spring } from './ui';
  * differently than expected, this is what to copy and send.
  */
 export function DiagnosticsModal() {
-  const { diagOpen, setDiagOpen } = useMesh();
+  const { diagGateId, openDiagnostics, gates } = useMesh();
+  const diagOpen = !!diagGateId;
+  const setDiagOpen = (o: boolean) => { if (!o) openDiagnostics(null); };
+  const gate = gates.find((g) => g.id === diagGateId) ?? null;
   const [diag, setDiag] = useState<Diag | null>(null);
   const [open, setOpen] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
-  const load = () => window.mesh.diagnostics().then(setDiag);
+  const load = () => { if (diagGateId) window.mesh.diagnostics(diagGateId).then(setDiag); };
 
   useEffect(() => {
     if (!diagOpen) return;
@@ -24,7 +27,8 @@ export function DiagnosticsModal() {
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && setDiagOpen(false);
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
-  }, [diagOpen, setDiagOpen]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [diagGateId]);
 
   const copy = () => {
     navigator.clipboard.writeText(JSON.stringify(diag, null, 2));
@@ -47,7 +51,7 @@ export function DiagnosticsModal() {
             <div className="flex items-center gap-3 border-b border-line px-5 py-4">
               <span className="grid h-8 w-8 place-items-center rounded-lg bg-accent-soft text-accent"><Stethoscope size={16} /></span>
               <div>
-                <h2 className="text-[14px] font-semibold">Connection diagnostics</h2>
+                <h2 className="text-[14px] font-semibold">Connection diagnostics{gate ? <span className="font-normal text-ink-3"> · {gate.name}</span> : null}</h2>
                 <p className="text-[11px] text-ink-3">Every API call to the gate and what it answered (passwords hidden)</p>
               </div>
               <div className="ml-auto flex items-center gap-2">

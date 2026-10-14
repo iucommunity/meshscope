@@ -1,7 +1,7 @@
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
-import { MeshProvider, useMesh } from './hooks/useMesh';
+import { MeshProvider, isLive, useMesh } from './hooks/useMesh';
 import { TitleBar, Toasts } from './components/Shell';
-import { Activity, ConnectPanel, GatePanel } from './components/Sidebar';
+import { Activity, GateEditor, GateList, GatePanel } from './components/Sidebar';
 import { PeerTable, SummaryStrip, Welcome } from './components/PeerTable';
 import { PeerDrawer } from './components/PeerDrawer';
 import { DiagnosticsModal } from './components/Diagnostics';
@@ -18,42 +18,55 @@ function Splash() {
   );
 }
 
+/** Main area: every gate together, or the one gate in view. */
+function Main() {
+  const { gates, current, view } = useMesh();
+  const scope = current ? [current] : gates;
+  const anyLive = scope.some(isLive);
+  const key = !gates.length ? 'empty' : current && !isLive(current) ? `idle-${current.id}-${current.status}` : `live-${view}`;
+  return (
+    <AnimatePresence mode="wait">
+      {!gates.length ? (
+        <motion.div key={key} className="relative flex min-h-0 flex-1 flex-col" initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
+          <Welcome gate={null} />
+        </motion.div>
+      ) : current && !isLive(current) ? (
+        <motion.div key={key} className="relative flex min-h-0 flex-1 flex-col" initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
+          <Welcome gate={current} />
+        </motion.div>
+      ) : (
+        <motion.div key={key} className="relative flex min-h-0 flex-1 flex-col gap-3" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25 }}>
+          {anyLive && <SummaryStrip gates={scope} />}
+          <PeerTable gates={scope} />
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
 function Shell() {
-  const { state, reducedMotion } = useMesh();
-  const live = state && (state.status === 'connected' || state.status === 'reconnecting');
+  const { app, current, reducedMotion } = useMesh();
   return (
     <MotionConfig reducedMotion={reducedMotion ? 'always' : 'never'}>
       <div className="relative flex h-full flex-col">
         <TitleBar />
         <div className="flex min-h-0 flex-1">
           <aside className="scroll relative z-10 w-[344px] shrink-0 space-y-3 border-r border-line bg-[color-mix(in_oklab,var(--canvas)_60%,var(--panel))] p-3">
-            <ConnectPanel />
-            <AnimatePresence>{live && <GatePanel key="gate" />}</AnimatePresence>
+            <GateList />
+            <AnimatePresence>{current && isLive(current) && <GatePanel key={current.id} g={current} />}</AnimatePresence>
             <Activity />
           </aside>
           <main className="relative flex min-w-0 flex-1 flex-col gap-3 p-4">
             <div className="backdrop" />
             <div className="gridlines" />
-            {state && (
-              <AnimatePresence mode="wait">
-                {live ? (
-                  <motion.div key="live" className="relative flex min-h-0 flex-1 flex-col gap-3" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.3 }}>
-                    <SummaryStrip state={state} />
-                    <PeerTable state={state} />
-                  </motion.div>
-                ) : (
-                  <motion.div key="idle" className="relative flex min-h-0 flex-1 flex-col" initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.3 }}>
-                    <Welcome state={state} />
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            )}
+            {app && <Main />}
           </main>
         </div>
         <PeerDrawer />
+        <GateEditor />
         <DiagnosticsModal />
         <Toasts />
-        <AnimatePresence>{!state && <Splash key="splash" />}</AnimatePresence>
+        <AnimatePresence>{!app && <Splash key="splash" />}</AnimatePresence>
       </div>
     </MotionConfig>
   );

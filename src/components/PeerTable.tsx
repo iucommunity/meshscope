@@ -1,14 +1,39 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, Fragment } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowDown, ArrowUp, ArrowUpDown, GitBranch, Radar, Search, Unplug, WifiOff, X, Router } from 'lucide-react';
-import { useMesh } from '../hooks/useMesh';
-import type { MeshState, Peer } from '../types';
+import { ArrowDown, ArrowUp, ArrowUpDown, GitBranch, Loader2, Plug, Plus, Radar, Router, Search, Stethoscope, Unplug, WifiOff, X } from 'lucide-react';
+import { isLive, useMesh } from '../hooks/useMesh';
+import type { LinkStatus, MeshState, Peer } from '../types';
 import { LINK, LINK_ORDER, qualityColor, snrColor } from '../lib/status';
 import { ago, duration, fmtDb, fmtKbps, fmtRate, ipKey, nodeName, shortMac } from '../lib/format';
 import { Sparkline } from './Sparkline';
 import { AnimatedNumber, ScoreRing, SignalBars, StatusBadge, softSpring } from './ui';
 
-// ── summary strip ──────────────────────────────────────────────────────────
+// ── summary across the gates in view ───────────────────────────────────────
+const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+const num = (v: number | null): v is number => typeof v === 'number' && Number.isFinite(v);
+
+function summarize(gates: MeshState[]) {
+  const rows = gates.filter(isLive).flatMap((g) => g.peers.map((p) => ({ g, p })));
+  const peers = rows.map((r) => r.p);
+  const direct = peers.filter((p) => p.direct && p.status !== 'lost');
+  const counts = { excellent: 0, good: 0, fair: 0, poor: 0, lost: 0, relayed: 0 } as Record<LinkStatus, number>;
+  peers.forEach((p) => { counts[p.status] += 1; });
+  const weakest = rows.filter((r) => r.p.direct && r.p.status !== 'lost' && num(r.p.quality)).sort((a, b) => a.p.quality! - b.p.quality!)[0] ?? null;
+  const q = mean(direct.map((p) => p.quality).filter(num));
+  return {
+    total: peers.length,
+    online: peers.length - counts.lost,
+    direct: direct.length,
+    counts,
+    quality: q === null ? null : Math.round(q),
+    snr: mean(direct.map((p) => p.snr).filter(num)),
+    rssi: mean(direct.map((p) => p.rssi).filter(num)),
+    tx: mean(direct.map((p) => p.txRate).filter(num)),
+    rx: mean(direct.map((p) => p.rxRate).filter(num)),
+    weakest,
+  };
+}
+
 function Tile({ label, children, sub, i }: { label: string; children: React.ReactNode; sub?: React.ReactNode; i: number }) {
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ ...softSpring, delay: i * 0.04 }} className="panel min-w-0 px-4 py-3.5">
@@ -19,12 +44,14 @@ function Tile({ label, children, sub, i }: { label: string; children: React.Reac
   );
 }
 
-export function SummaryStrip({ state }: { state: MeshState }) {
-  const s = state.summary;
+export function SummaryStrip({ gates }: { gates: MeshState[] }) {
+  const s = useMemo(() => summarize(gates), [gates]);
+  const multi = gates.length > 1;
+  const live = gates.filter(isLive).length;
   const relayed = s.counts.relayed || 0;
   return (
     <div className="grid grid-cols-5 gap-3">
-      <Tile i={0} label="Mesh points" sub={`${s.direct} direct${relayed ? ` · ${relayed} relayed` : ''}${s.counts.lost ? ` · ${s.counts.lost} lost` : ''}`}>
+      <Tile i={0} label={multi ? `Mesh points · ${live}/${gates.length} gates` : 'Mesh points'} sub={`${s.direct} direct${relayed ? ` · ${relayed} relayed` : ''}${s.counts.lost ? ` · ${s.counts.lost} lost` : ''}`}>
         <AnimatedNumber value={s.online} />
         <span className="text-sm font-normal text-ink-3">/ {s.total}</span>
       </Tile>
@@ -44,7 +71,7 @@ export function SummaryStrip({ state }: { state: MeshState }) {
         </span>
         <span className="text-sm font-normal text-ink-3">/ 100</span>
       </Tile>
-      <Tile i={2} label="Avg SNR" sub={s.rssi !== null ? `avg RSSI ${Math.round(s.rssi)} dBm` : undefined}>
+      <Tile i={2} label="Avg SNR" sub={s.rssi !== null ? `avg signal ${Math.round(s.rssi)} dBm` : undefined}>
         <span style={{ color: s.snr !== null && s.snr < 12 ? 'var(--warn)' : undefined }}><AnimatedNumber value={s.snr} decimals={1} /></span>
         <span className="text-sm font-normal text-ink-3">dB</span>
       </Tile>
@@ -53,11 +80,11 @@ export function SummaryStrip({ state }: { state: MeshState }) {
         <span className="text-base font-normal text-ink-3">/</span>
         <AnimatedNumber value={s.rx} decimals={1} />
       </Tile>
-      <Tile i={4} label="Weakest link" sub={s.weakest ? <>{s.weakest.label ?? 'mesh point'} · SNR {fmtDb(s.weakest.snr)} dB</> : 'no direct links'}>
+      <Tile i={4} label="Weakest link" sub={s.weakest ? <>{multi ? `${s.weakest.g.name} · ` : ''}{nodeName(s.weakest.p)} · SNR {fmtDb(s.weakest.p.snr)} dB</> : 'no direct links'}>
         {s.weakest ? (
           <>
-            <span className="mono text-[17px]">{s.weakest.ip ?? shortMac(s.weakest.mac).slice(-8)}</span>
-            <span className="ml-1 text-sm font-semibold" style={{ color: qualityColor(s.weakest.quality) }}>{s.weakest.quality}</span>
+            <span className="mono text-[17px]">{s.weakest.p.ip ?? shortMac(s.weakest.p.mac).slice(-8)}</span>
+            <span className="ml-1 text-sm font-semibold" style={{ color: qualityColor(s.weakest.p.quality) }}>{s.weakest.p.quality}</span>
           </>
         ) : '—'}
       </Tile>
@@ -79,7 +106,7 @@ const COLS: Col[] = [
   { id: 'conn', label: 'Up for', w: 'w-[76px]', sort: (p) => p.connectedSec ?? -1, right: true },
 ];
 
-function Row({ p, onOpen, index }: { p: Peer; onOpen: (mac: string) => void; index: number }) {
+function Row({ p, gateId, onOpen, index }: { p: Peer; gateId: string; onOpen: (gateId: string, mac: string) => void; index: number }) {
   const lost = p.status === 'lost';
   const relayed = p.status === 'relayed';
   return (
@@ -90,7 +117,7 @@ function Row({ p, onOpen, index }: { p: Peer; onOpen: (mac: string) => void; ind
       exit={{ opacity: 0 }}
       transition={{ ...softSpring, delay: Math.min(index, 14) * 0.02 }}
       data-peer={p.mac}
-      onClick={() => onOpen(p.mac)}
+      onClick={() => onOpen(gateId, p.mac)}
       className={`group cursor-pointer transition-colors hover:bg-panel-2 ${lost ? 'stripes' : ''}`}
     >
       <td className="border-b border-line px-3 py-2.5"><StatusBadge status={p.status} size="sm" /></td>
@@ -180,33 +207,99 @@ function PollRing({ last, interval }: { last: number; interval: number }) {
   );
 }
 
-export function PeerTable({ state }: { state: MeshState }) {
+/** Header row above one gate's mesh points in the "All gates" table. */
+function GateHeaderRow({ g, shown }: { g: MeshState; shown: number }) {
+  const { setView } = useMesh();
+  const live = isLive(g);
+  const tone = g.status === 'connected' ? 'var(--good)' : g.status === 'error' ? 'var(--crit)' : g.status === 'idle' ? 'var(--ink-3)' : 'var(--warn)';
+  return (
+    <tr>
+      <td colSpan={COLS.length} className="border-b border-line bg-panel-2/70 px-3 py-2">
+        <div className="flex items-center gap-2.5 text-xs">
+          <span className={`h-2 w-2 rounded-full ${g.status === 'connecting' || g.status === 'reconnecting' ? 'blink' : ''}`} style={{ background: tone }} />
+          <button onClick={() => setView(g.id)} className="text-[13px] font-semibold hover:text-accent">{g.name}</button>
+          {(g.gate?.meshId || g.config.meshId) && <span className="rounded-md bg-panel px-1.5 py-0.5 text-[11px] font-medium text-ink-2 shadow-[inset_0_0_0_1px_var(--line)]">{g.gate?.meshId || g.config.meshId}</span>}
+          <span className="mono text-[11px] text-ink-3">{g.config.address}</span>
+          {live && <span className="tnum text-[11px] text-ink-3">· {shown} point{shown === 1 ? '' : 's'}</span>}
+          <span className="ml-auto flex items-center gap-2">
+            {live && g.summary.quality !== null && (
+              <span className="flex items-center gap-1.5 text-[11px] text-ink-3">
+                avg quality <span className="tnum font-semibold" style={{ color: qualityColor(g.summary.quality) }}>{g.summary.quality}</span>
+              </span>
+            )}
+            {g.status === 'reconnecting' && <span className="text-[11px] text-warn">retrying…</span>}
+          </span>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+/** Stand-in row for a gate that is not being monitored right now. */
+function GateIdleRow({ g }: { g: MeshState }) {
+  const { openDiagnostics } = useMesh();
+  return (
+    <tr>
+      <td colSpan={COLS.length} className="border-b border-line px-3 py-3 text-xs">
+        <div className="flex items-center gap-3 pl-4">
+          {g.status === 'connecting' ? (
+            <span className="flex items-center gap-2 text-ink-2"><Loader2 size={13} className="spin" /> Connecting to the gate…</span>
+          ) : g.status === 'error' ? (
+            <>
+              <span className="min-w-0 truncate text-crit-ink" title={g.error ?? undefined}>{g.error}</span>
+              <button onClick={() => openDiagnostics(g.id)} className="flex shrink-0 items-center gap-1 font-medium text-accent hover:underline"><Stethoscope size={12} /> Diagnostics</button>
+              <button onClick={() => window.mesh.connect(g.id)} className="flex shrink-0 items-center gap-1 font-medium text-accent hover:underline"><Plug size={12} /> Retry</button>
+            </>
+          ) : (
+            <>
+              <span className="text-ink-3">Not connected.</span>
+              <button onClick={() => window.mesh.connect(g.id)} className="flex items-center gap-1 font-medium text-accent hover:underline"><Plug size={12} /> Connect</button>
+            </>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+export function PeerTable({ gates }: { gates: MeshState[] }) {
   const { select, now } = useMesh();
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<{ id: string; dir: 1 | -1 }>({ id: 'ip', dir: 1 });
-  const peers = useMemo(() => {
+  const multi = gates.length > 1;
+  const single = !multi ? gates[0] : null;
+
+  const sections = useMemo(() => {
     const s = q.toLowerCase();
-    const list = state.peers.filter((p) => !s || [p.ip, p.mac, p.label, p.hostname].some((v) => v && v.toLowerCase().includes(s)));
     const col = COLS.find((c) => c.id === sort.id);
-    if (col?.sort) {
-      const f = col.sort;
-      list.sort((a, b) => {
-        const x = f(a);
-        const y = f(b);
-        return (x < y ? -1 : x > y ? 1 : 0) * sort.dir;
-      });
-    }
-    return list;
-  }, [state.peers, q, sort]);
+    return gates.map((g) => {
+      const list = g.peers.filter((p) => !s || [p.ip, p.mac, p.label, p.hostname, g.name].some((v) => v && v.toLowerCase().includes(s)));
+      if (col?.sort) {
+        const f = col.sort;
+        list.sort((a, b) => {
+          const x = f(a);
+          const y = f(b);
+          return (x < y ? -1 : x > y ? 1 : 0) * sort.dir;
+        });
+      }
+      return { g, list };
+    });
+  }, [gates, q, sort]);
+
+  const totalPeers = gates.reduce((n, g) => n + g.peers.length, 0);
+  const shownPeers = sections.reduce((n, s) => n + s.list.length, 0);
+  let index = 0;
 
   return (
     <section className="panel flex min-h-0 flex-1 flex-col overflow-hidden !rounded-2xl">
       <div className="flex items-center gap-3 border-b border-line px-4 py-3">
         <div>
           <h2 className="text-[14px] font-semibold tracking-tight">
-            Mesh points on <span className="text-accent">{state.gate?.meshId}</span>
+            {single ? <>Mesh points on <span className="text-accent">{single.gate?.meshId || single.name}</span></> : <>Mesh points on <span className="text-accent">all gates</span></>}
           </h2>
-          <p className="text-[11px] text-ink-3">As the gate sees each link · sorted by {COLS.find((c) => c.id === sort.id)?.label.toLowerCase()}</p>
+          <p className="text-[11px] text-ink-3">
+            As each gate sees its links · {multi ? 'grouped by gate, ' : ''}sorted by {COLS.find((c) => c.id === sort.id)?.label.toLowerCase()}
+          </p>
         </div>
         <div className="relative ml-auto w-[240px]">
           <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
@@ -215,10 +308,12 @@ export function PeerTable({ state }: { state: MeshState }) {
             <button onClick={() => setQ('')} className="absolute right-2 top-1/2 grid h-5 w-5 -translate-y-1/2 place-items-center rounded text-ink-3 hover:text-ink"><X size={12} /></button>
           )}
         </div>
-        <div className="flex items-center gap-2 text-[11px] text-ink-3" title={`Polling every ${state.conn?.pollSec}s`}>
-          {state.status === 'connected' ? <PollRing last={state.lastPoll} interval={state.conn?.pollSec ?? 3} /> : <span className="blink h-2 w-2 rounded-full bg-warn" />}
-          <span className="tnum">{state.status === 'connected' ? `updated ${ago(state.lastPoll, now)}` : 'retrying…'}</span>
-        </div>
+        {single && (
+          <div className="flex items-center gap-2 text-[11px] text-ink-3" title={`Polling every ${single.conn?.pollSec}s`}>
+            {single.status === 'connected' ? <PollRing last={single.lastPoll} interval={single.conn?.pollSec ?? 3} /> : <span className="blink h-2 w-2 rounded-full bg-warn" />}
+            <span className="tnum">{single.status === 'connected' ? `updated ${ago(single.lastPoll, now)}` : 'retrying…'}</span>
+          </div>
+        )}
       </div>
       <div className="scroll flex-1">
         <table className="w-full border-separate border-spacing-0 text-[13px]">
@@ -244,27 +339,35 @@ export function PeerTable({ state }: { state: MeshState }) {
             </tr>
           </thead>
           <tbody>
-            <AnimatePresence initial={false}>
-              {peers.map((p, i) => <Row key={p.mac} p={p} onOpen={select} index={i} />)}
-            </AnimatePresence>
+            {sections.map(({ g, list }) => (
+              <Fragment key={g.id}>
+                {multi && <GateHeaderRow g={g} shown={list.length} />}
+                {multi && !isLive(g) && <GateIdleRow g={g} />}
+                <AnimatePresence initial={false}>
+                  {isLive(g) && list.map((p) => <Row key={`${g.id}|${p.mac}`} p={p} gateId={g.id} onOpen={select} index={index++} />)}
+                </AnimatePresence>
+              </Fragment>
+            ))}
           </tbody>
         </table>
-        {state.peers.length === 0 && (
+        {totalPeers === 0 && gates.some(isLive) && (
           <div className="flex flex-col items-center py-16 text-center">
             <Radar size={28} className="text-ink-3" />
-            <div className="mt-3 text-sm font-medium">No mesh points linked to this gate yet</div>
+            <div className="mt-3 text-sm font-medium">No mesh points linked {multi ? 'to these gates' : 'to this gate'} yet</div>
             <div className="mt-1 max-w-sm text-xs text-ink-3">Mesh points with the same mesh ID and passphrase appear here as soon as they peer with the gate.</div>
           </div>
         )}
-        {state.peers.length > 0 && peers.length === 0 && <div className="py-12 text-center text-xs text-ink-3">No mesh point matches “{q}”.</div>}
+        {totalPeers > 0 && shownPeers === 0 && <div className="py-12 text-center text-xs text-ink-3">No mesh point matches “{q}”.</div>}
       </div>
     </section>
   );
 }
 
-// ── idle / connecting states ──────────────────────────────────────────────
-export function Welcome({ state }: { state: MeshState }) {
-  const connecting = state.status === 'connecting';
+// ── empty / connecting states ─────────────────────────────────────────────
+export function Welcome({ gate }: { gate: MeshState | null }) {
+  const { editGate, openDiagnostics } = useMesh();
+  const connecting = gate?.status === 'connecting';
+  const failed = gate?.status === 'error';
   return (
     <div className="panel relative flex flex-1 flex-col items-center justify-center overflow-hidden !rounded-2xl p-10 text-center">
       <div className="gridlines" style={{ maskImage: 'radial-gradient(circle at 50% 45%, black 10%, transparent 60%)' }} />
@@ -278,36 +381,41 @@ export function Welcome({ state }: { state: MeshState }) {
           className="absolute h-32 w-32 rounded-full border border-dashed border-line-2"
         />
         <span className="relative grid h-20 w-20 place-items-center rounded-3xl bg-accent-soft text-accent shadow-[inset_0_0_0_1px_var(--accent),0_0_40px_-8px_var(--accent)]">
-          {connecting ? <Radar size={34} /> : state.status === 'error' ? <Unplug size={32} /> : <Router size={34} />}
+          {connecting ? <Radar size={34} /> : failed ? <Unplug size={32} /> : <Router size={34} />}
         </span>
       </div>
       <h2 className="relative text-xl font-semibold tracking-tight">
-        {connecting ? 'Talking to the gate…' : state.status === 'error' ? 'Couldn’t connect to the gate' : 'Connect to a mesh gate'}
+        {!gate ? 'Add your mesh gates' : connecting ? `Talking to ${gate.name}…` : failed ? `Couldn’t connect to ${gate.name}` : `${gate.name} is not connected`}
       </h2>
       <p className="relative mt-2 max-w-md text-sm leading-relaxed text-ink-3">
-        {connecting
-          ? 'Logging in, finding the mesh interface and reading its peer list.'
-          : state.status === 'error'
-            ? 'Check the address and login on the left, then try again. Diagnostics shows exactly what the gate answered.'
-            : 'Enter the HT-H7608 gate’s address and mesh ID on the left. MeshScope reads every linked mesh point’s signal, SNR and PHY rates straight from the gate.'}
+        {!gate
+          ? 'Add the HaLow gate of each mesh network you want to watch. MeshScope reads every linked mesh point’s signal, noise and PHY rates straight from each gate, side by side.'
+          : connecting
+            ? 'Logging in, finding the mesh interface and reading its peer list.'
+            : failed
+              ? gate.error ?? 'The gate did not answer.'
+              : 'Connect to start reading its mesh points’ link quality.'}
       </p>
-      {!connecting && state.status !== 'error' && (
-        <div className="relative mt-8 grid max-w-2xl grid-cols-3 gap-3 text-left">
-          {[
-            ['1', 'Reach the gate', 'This PC must be able to open the gate’s web page (e.g. 192.168.100.1).'],
-            ['2', 'Pick the mesh', 'Enter the mesh ID; add the passphrase to confirm it’s the right mesh.'],
-            ['3', 'Watch the links', 'RSSI, SNR, TX/RX rate, retries — live, per mesh point.'],
-          ].map(([n, t, d]) => (
-            <div key={n} className="rounded-xl bg-panel-2 p-3.5 shadow-[inset_0_0_0_1px_var(--line)]">
-              <div className="grid h-6 w-6 place-items-center rounded-full bg-accent text-[11px] font-bold text-white">{n}</div>
-              <div className="mt-2 text-[13px] font-semibold">{t}</div>
-              <div className="mt-1 text-[11px] leading-relaxed text-ink-3">{d}</div>
-            </div>
-          ))}
-        </div>
-      )}
-      {!connecting && state.status !== 'error' && (
-        <p className="relative mt-6 text-[11px] text-ink-3">No gate at hand? Type <span className="mono rounded bg-panel-3 px-1.5 py-0.5 text-ink-2">demo</span> as the address to explore with a simulated mesh.</p>
+      <div className="relative mt-6 flex gap-2">
+        {!gate && (
+          <button onClick={() => editGate({ name: '', address: '192.168.100.1', meshId: '', meshKey: '', username: 'root', password: 'heltec.org', iface: '', pollSec: 3, autoConnect: true })}
+            className="flex h-10 items-center gap-2 rounded-[10px] bg-accent px-4 text-[13px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--accent)] hover:brightness-110">
+            <Plus size={15} /> Add a gate
+          </button>
+        )}
+        {gate && !connecting && (
+          <button onClick={() => window.mesh.connect(gate.id)} className="flex h-10 items-center gap-2 rounded-[10px] bg-accent px-4 text-[13px] font-semibold text-white shadow-[0_8px_24px_-8px_var(--accent)] hover:brightness-110">
+            <Plug size={15} /> {failed ? 'Try again' : 'Connect'}
+          </button>
+        )}
+        {gate && failed && (
+          <button onClick={() => openDiagnostics(gate.id)} className="flex h-10 items-center gap-2 rounded-[10px] px-4 text-[13px] font-medium text-ink-2 shadow-[inset_0_0_0_1px_var(--line-2)] hover:bg-panel-3">
+            <Stethoscope size={15} /> Diagnostics
+          </button>
+        )}
+      </div>
+      {!gate && (
+        <p className="relative mt-6 text-[11px] text-ink-3">No gate at hand? Use <span className="mono rounded bg-panel-3 px-1.5 py-0.5 text-ink-2">demo</span> or <span className="mono rounded bg-panel-3 px-1.5 py-0.5 text-ink-2">demo2</span> as the address to simulate a mesh.</p>
       )}
     </div>
   );

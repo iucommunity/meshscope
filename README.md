@@ -1,15 +1,17 @@
 # MeshScope: HaLow mesh link monitor
 
-A desktop app that connects to an **HT-H7608 Wi-Fi HaLow mesh gate** and shows
-every mesh point linked to it, **as the gate sees each link**:
+A desktop app that connects to **Wi-Fi HaLow mesh gates** (Heltec HT-H7608,
+and other OpenWrt-based HaLow gates) and shows every mesh point linked to each
+one, **as the gate sees each link**:
 
 - RSSI, noise and **SNR**
 - **TX / RX PHY rate**, MCS and bandwidth
 - Live traffic, TX retries and failures
 - A 0–100 link-quality score, and how long each link has been up
 
-It also shows mesh points reached through a relay (multi-hop). Everything
-comes from the gate itself, not from this PC's network.
+It monitors **several mesh networks at once**, one gate per mesh, side by
+side. It also shows mesh points reached through a relay (multi-hop).
+Everything comes from the gates themselves, not from this PC's network.
 
 Built with Electron, React, TypeScript, Tailwind CSS and Framer Motion.
 
@@ -19,8 +21,8 @@ Built with Electron, React, TypeScript, Tailwind CSS and Framer Motion.
 
 ```bash
 npm install          # once
-npm run demo         # simulated gate + 12-node mesh, no hardware needed
-npm start            # then connect to your real gate
+npm run demo         # two simulated gates (two meshes), no hardware needed
+npm start            # then add your real gates
 ```
 
 `npm run dist` builds both Windows packages in `release/`:
@@ -51,36 +53,47 @@ code-signed; choose *More info → Run anyway*.
 
 **Building from source offline:** `npm install` and the first `npm run dist`
 download packages and Electron build tools once. After that they're cached
-(`%LOCALAPPDATA%
-pm-cache`, `%LOCALAPPDATA%\electron`,
+(`%LOCALAPPDATA%\npm-cache`, `%LOCALAPPDATA%\electron`,
 `%LOCALAPPDATA%\electron-builder\Cache`), and builds work without a
 connection: `npm ci --offline && npm run dist`.
 
 **Resource use:** about 1–2% CPU and roughly 400 MB of RAM while polling a
 12-point mesh every 2 s, measured across all of the app's processes.
 
-## Connecting to a gate
+## Adding and connecting gates
 
-1. Make sure this PC can open the gate's web page, for example
+Each mesh network has its own gate. Add one entry per gate:
+
+1. Make sure this PC can open each gate's web page, for example
    `http://192.168.100.1`. You can use the gate's 2.4 GHz AP, Ethernet, or the
    same LAN.
-2. In the **Mesh gate** panel, enter:
+2. Click **+** in the **Mesh gates** panel and fill in:
+   - **Name**: how it appears in the list, for example *North site*.
    - **Gate address**: the gate's IP, for example `192.168.100.1`.
    - **Mesh ID**: the mesh to monitor. Leave it blank to use whichever mesh the
      gate runs.
    - **Mesh passphrase** (optional): MeshScope checks it against the gate's
      configuration and tells you whether it matches. **It never changes
      anything on the gate.**
-   - **Gate login & polling**: the admin login of the gate's web page (Heltec
-     default `root` / `heltec.org`), how often to poll (1–10 s), and
-     optionally the **Mesh interface** name. Leave that blank; MeshScope
-     finds it automatically.
-3. Click **Connect**. Successful connections are saved under **Recent gates**.
-   Passwords are encrypted with Windows' built-in encryption (DPAPI) before
-   they're saved.
+   - **Admin user / password**: the gate's web-page login (Heltec default
+     `root` / `heltec.org`).
+   - **Mesh interface**: leave it blank. MeshScope finds it automatically.
+   - **Poll interval**, and **Connect when MeshScope starts**.
+3. Click **Save & connect**.
 
-Type `demo` as the address to try everything against a simulated gate: mesh ID
-`HaLowMesh`, passphrase `halow1234`.
+Gates are saved, and passwords are encrypted with Windows' built-in encryption
+(DPAPI). Each gate connects, polls and reconnects on its own, so one gate going
+offline never affects the others. Use **Connect all** / **Disconnect all** to
+control every gate at once.
+
+**Viewing:** pick **All gates** to see every mesh together. The summary covers
+all gates, and the table groups each gate's mesh points under its own header.
+Click a gate in the list to focus on it alone. The **Activity** log, toasts
+and desktop notifications always say which gate an event came from.
+
+To try it without hardware, use `demo` and `demo2` as addresses. They're two
+simulated sites: mesh `HaLowMesh` (passphrase `halow1234`) and mesh `FarmMesh`
+(passphrase `farm5678`). `npm run demo` adds both automatically.
 
 ### Finding the mesh interface
 
@@ -140,17 +153,25 @@ don't flap. Lost and restored links are reported immediately.
 
 ## Recording
 
-Click **● Record** in the title bar while connected. **Stop** asks where to
-save and writes a folder of CSV files there:
+Click **● Record** in the title bar while any gate is connected. A recording
+covers **every connected gate**. **Stop** asks where to save and writes a
+folder of CSV files there:
 
 ```
-HaLowMesh_2026-09-30_10-20-33/
-  192.168.100.11_north-tower.csv     one file per mesh point
-  192.168.100.12_north-pump-01.csv
-  ...
-  events.csv                         every link change across the mesh
-  all-points.csv                     all mesh points combined (optional)
+2-meshes_2026-10-14_10-20-33/
+  North_site_HaLowMesh/                one folder per gate
+    192.168.100.11_north-tower.csv     one file per mesh point
+    192.168.100.12_north-pump-01.csv
+    ...
+  Farm_site_FarmMesh/
+    192.168.110.21_barn-main.csv
+    ...
+  events.csv                           every link change, all gates
+  all-points.csv                       all mesh points combined (optional)
 ```
+
+With a single gate, the per-gate folder is skipped and the mesh point files sit
+directly in the recording folder.
 
 - **One file per mesh point.** Each file has one row per poll, so it's easy to
   chart in Excel. Files are keyed by MAC: if a mesh point's IP changes during
@@ -171,7 +192,7 @@ Mesh point files and `all-points.csv` share these columns:
 | Column | Meaning |
 |---|---|
 | `timestamp`, `epoch_ms`, `poll` | When the gate was polled |
-| `gate`, `mesh_id` | Which gate and mesh |
+| `gate_name`, `gate`, `mesh_id` | Which gate (its name and address) and mesh |
 | `ip`, `mac`, `name` | The mesh point |
 | `link`, `via_ip`, `hops` | `direct` or `relayed`, and the path to the gate |
 | `status`, `quality` | Link level and 0–100 score |
@@ -183,7 +204,7 @@ Mesh point files and `all-points.csv` share these columns:
 | `inactive_ms`, `connected_s`, `peer_link`, `mesh_metric` | Link state |
 | `reasons`, `event` | Why a link is degraded, and any change that happened in this poll |
 
-`events.csv` columns: `timestamp`, `epoch_ms`, `gate`, `mesh_id`, `ip`, `mac`, `name`, `kind`, `severity`, `message`.
+`events.csv` columns: `timestamp`, `epoch_ms`, `gate_name`, `gate`, `mesh_id`, `ip`, `mac`, `name`, `kind`, `severity`, `message`.
 
 ## Project layout
 
@@ -193,12 +214,13 @@ electron/
   preload.cjs           the safe bridge the UI talks through
   monitor/
     ubus.cjs            OpenWrt /ubus JSON-RPC client (login, session, retries)
-    meshmon.cjs         polling, link quality, history, events
-    mockgate.cjs        simulated gate for demo mode (same API shapes)
+    gates.cjs           runs one monitor per gate, side by side
+    meshmon.cjs         one gate: discovery, polling, link quality, history, events
+    mockgate.cjs        simulated gates for demo mode (same API shapes)
     recorder.cjs        CSV recording
-    settings.cjs        saved connection, recent gates, encrypted passwords
+    settings.cjs        saved gates, encrypted passwords, preferences
 src/
-  components/           title bar, connect panel, peer table, drawer, charts
+  components/           title bar, gate list and editor, peer table, drawer, charts
 ```
 
 ## Troubleshooting
@@ -210,7 +232,7 @@ src/
   exactly what's refused.
 - **"No running 802.11s mesh interface found"**: the error lists every
   interface checked. If yours has an unusual name, enter it under
-  **Gate login & polling → Mesh interface**.
+  **Edit gate → Mesh interface**.
 - **"Cannot reach …": this PC can't reach the gate. Check that the gate's web
   page opens in a browser.
 - **"Gate rejected the admin username or password"**: use the same login as

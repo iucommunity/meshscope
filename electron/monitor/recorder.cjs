@@ -15,14 +15,14 @@ const path = require('node:path');
 const readline = require('node:readline');
 
 const COLUMNS = [
-  'timestamp', 'epoch_ms', 'poll', 'gate', 'mesh_id', 'ip', 'mac', 'name', 'link', 'via_ip', 'hops',
+  'timestamp', 'epoch_ms', 'poll', 'gate_name', 'gate', 'mesh_id', 'ip', 'mac', 'name', 'link', 'via_ip', 'hops',
   'status', 'quality', 'rssi_dbm', 'rssi_avg_dbm', 'noise_dbm', 'snr_db',
   'tx_rate_mbps', 'tx_mcs', 'rx_rate_mbps', 'rx_mcs', 'bandwidth_mhz', 'expected_throughput_mbps',
   'tx_throughput_kbps', 'rx_throughput_kbps', 'tx_retry_pct', 'tx_fail_pct',
   'tx_packets', 'rx_packets', 'tx_retries', 'tx_failed', 'inactive_ms', 'connected_s', 'peer_link', 'mesh_metric',
   'reasons', 'event',
 ];
-const EVENT_COLUMNS = ['timestamp', 'epoch_ms', 'gate', 'mesh_id', 'ip', 'mac', 'name', 'kind', 'severity', 'message'];
+const EVENT_COLUMNS = ['timestamp', 'epoch_ms', 'gate_name', 'gate', 'mesh_id', 'ip', 'mac', 'name', 'kind', 'severity', 'message'];
 const BOM = '﻿';
 
 const pad = (n, w = 2) => String(n).padStart(w, '0');
@@ -68,9 +68,9 @@ class Recorder {
     this.rows = 0;
     this.eventCount = 0;
     this.polls = 0;
-    this.points = new Map();  // mac -> { ip, name, rows }
+    this.points = new Map();  // `${gateId}|${mac}` -> { gateId, mac, ip, name, rows }
+    this.gates = new Map();   // gateId -> { name, meshId, address }
     this.meshId = null;
-    this.gate = null;
   }
 
   /** Temp files from a crash or a force-quit are not recoverable state — drop them. */
@@ -88,12 +88,15 @@ class Recorder {
       rows: p ? p.rows : this.rows,
       cycles: this.polls,
       nodes: this.points.size,
-      pending: p ? { startedAt: p.startedAt, stoppedAt: p.stoppedAt, rows: p.rows, points: this.points.size, defaultName: this.folderName(p) } : null,
+      gates: this.gates.size,
+      pending: p ? { startedAt: p.startedAt, stoppedAt: p.stoppedAt, rows: p.rows, points: this.points.size, gates: this.gates.size, defaultName: this.folderName(p) } : null,
     };
   }
 
   folderName(p) {
-    return `${safe(p.meshId || 'mesh')}_${fileStamp(p.startedAt)}`;
+    const names = [...this.gates.values()].map((g) => g.meshId || g.name);
+    const label = names.length === 1 ? names[0] : names.length > 1 ? `${names.length}-meshes` : 'mesh';
+    return `${safe(label)}_${fileStamp(p.startedAt)}`;
   }
 
   start() {
@@ -113,10 +116,10 @@ class Recorder {
   }
 
   /** Called by the monitor after every poll of the gate. */
-  capture({ ts, poll, gate, peers, events }) {
+  capture({ ts, poll, gateId = 'gate', gateName = '', gate, peers, events }) {
     if (!this.active || !this.rowsStream || !gate) return;
     this.meshId = gate.meshId;
-    this.gate = gate;
+    this.gates.set(gateId, { name: gateName || gate.meshId, meshId: gate.meshId, address: gate.address, bssid: gate.bssid });
     // events.csv is fed by logEvent(); here events only annotate their rows.
     const evBy = new Map();
     for (const e of events || []) evBy.set(e.mac, [evBy.get(e.mac), e.message].filter(Boolean).join(' | '));
@@ -124,15 +127,16 @@ class Recorder {
     let out = '';
     for (const p of peers) {
       const name = p.label || p.hostname || '';
-      const pt = this.points.get(p.mac);
-      if (!pt) this.points.set(p.mac, { ip: p.ip, name, rows: 1 });
+      const key = `${gateId}|${p.mac}`;
+      const pt = this.points.get(key);
+      if (!pt) this.points.set(key, { gateId, mac: p.mac, ip: p.ip, name, rows: 1 });
       else {
         pt.rows++;
         if (!pt.ip && p.ip) pt.ip = p.ip;   // file is named after the first IP seen
         if (name) pt.name = name;
       }
       const row = [
-        time, ts, poll, gate.address, gate.meshId, p.ip, p.mac, name,
+        time, ts, poll, gateName, gate.address, gate.meshId, p.ip, p.mac, name,
         p.direct ? 'direct' : 'relayed', p.viaIp || '', p.hops,
         p.status, p.quality, p.rssi, p.rssiAvg, p.noise, p.snr,
         p.txRate, p.txMcs, p.rxRate, p.rxMcs, p.bw, p.expectedThr,
@@ -140,8 +144,8 @@ class Recorder {
         p.txPackets, p.rxPackets, p.txRetries, p.txFailed, p.inactiveMs, p.connectedSec, p.plink, p.metric,
         (p.reasons || []).join('; '), evBy.get(p.mac) || '',
       ];
-      // Tag each temp row with its MAC so saving can split without parsing CSV.
-      out += `${p.mac}\t${row.map(cell).join(',')}\r\n`;
+      // Tag each temp row with gate + MAC so saving can split without parsing CSV.
+      out += `${key}\t${row.map(cell).join(',')}\r\n`;
     }
     if (out) this.rowsStream.write(out);
     this.rows += peers.length;
@@ -155,9 +159,9 @@ class Recorder {
    */
   logEvent(e, gate) {
     if (!this.active || !this.eventsStream) return;
-    const g = gate || this.gate || {};
+    const g = gate || this.gates.get(e.gateId) || {};
     this.eventsStream.write(
-      [localTime(e.ts), e.ts, g.address, g.meshId, e.ip, e.mac === 'gate' ? g.bssid || '' : e.mac, e.mac === 'gate' ? 'gate' : e.name, e.kind, e.severity, e.message]
+      [localTime(e.ts), e.ts, e.gateName || g.name || '', g.address, g.meshId, e.ip, e.mac === 'gate' ? g.bssid || '' : e.mac, e.mac === 'gate' ? 'gate' : e.name, e.kind, e.severity, e.message]
         .map(cell).join(',') + '\r\n',
     );
     this.eventCount++;
@@ -183,15 +187,31 @@ class Recorder {
     fs.mkdirSync(folder, { recursive: true });
 
     const header = BOM + COLUMNS.join(',') + '\r\n';
+    // One gate: point files sit in the folder. Several: one subfolder per gate.
+    const multi = this.gates.size > 1;
+    const dirs = new Map();
+    const usedDirs = new Set();
+    for (const [gateId, g] of this.gates) {
+      let dir = folder;
+      if (multi) {
+        let name = safe(g.name && g.meshId && g.name !== g.meshId ? `${g.name}_${g.meshId}` : g.name || g.meshId || gateId);
+        if (usedDirs.has(name.toLowerCase())) name = safe(`${name}_${gateId}`);
+        usedDirs.add(name.toLowerCase());
+        dir = path.join(folder, name);
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      dirs.set(gateId, dir);
+    }
     const used = new Set();
     const writers = new Map();
-    for (const [mac, pt] of this.points) {
-      let name = safe(`${pt.ip || 'no-ip'}_${pt.name || mac.replace(/:/g, '')}`);
-      if (used.has(name.toLowerCase())) name = safe(`${name}_${mac.replace(/:/g, '').slice(-6)}`);
-      used.add(name.toLowerCase());
-      const w = fs.createWriteStream(path.join(folder, `${name}.csv`), { encoding: 'utf8' });
+    for (const [key, pt] of this.points) {
+      const dir = dirs.get(pt.gateId) || folder;
+      let name = safe(`${pt.ip || 'no-ip'}_${pt.name || pt.mac.replace(/:/g, '')}`);
+      if (used.has(`${dir}|${name}`.toLowerCase())) name = safe(`${name}_${pt.mac.replace(/:/g, '').slice(-6)}`);
+      used.add(`${dir}|${name}`.toLowerCase());
+      const w = fs.createWriteStream(path.join(dir, `${name}.csv`), { encoding: 'utf8' });
       w.write(header);
-      writers.set(mac, w);
+      writers.set(key, w);
     }
     const all = combined ? fs.createWriteStream(path.join(folder, 'all-points.csv'), { encoding: 'utf8' }) : null;
     if (all) all.write(header);
@@ -200,9 +220,9 @@ class Recorder {
     for await (const line of rl) {
       if (!line) continue;
       const tab = line.indexOf('\t');
-      const mac = line.slice(0, tab);
+      const key = line.slice(0, tab);
       const row = line.slice(tab + 1) + '\r\n';
-      const w = writers.get(mac);
+      const w = writers.get(key);
       if (w && !w.write(row)) await new Promise((r) => w.once('drain', r));
       if (all && !all.write(row)) await new Promise((r) => all.once('drain', r));
     }
@@ -212,7 +232,7 @@ class Recorder {
     events.write(fs.readFileSync(this.eventsFile, 'utf8'));
 
     await Promise.all([...writers.values(), events, ...(all ? [all] : [])].map(endStream));
-    const result = { path: folder, rows: this.pending.rows, files: writers.size + 1 + (all ? 1 : 0), points: writers.size, events: this.eventCount };
+    const result = { path: folder, rows: this.pending.rows, files: writers.size + 1 + (all ? 1 : 0), points: writers.size, gates: this.gates.size, events: this.eventCount };
     this.removeTemp();
     this.reset();
     this.onChange(this.state());

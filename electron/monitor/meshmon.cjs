@@ -51,12 +51,39 @@ function parseMpath(text) {
   return out;
 }
 
+/** Mesh point labels, keyed by MAC, persisted to labels.json and shared by all gates. */
+class LabelStore {
+  constructor(dataDir) {
+    this.dataDir = dataDir;
+    this.file = path.join(dataDir, 'labels.json');
+    try { this.map = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { this.map = {}; }
+  }
+
+  get(mac) { return this.map[mac] || null; }
+
+  set(mac, label) {
+    const v = String(label || '').trim();
+    if (v) this.map[mac] = v; else delete this.map[mac];
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      fs.writeFileSync(this.file, JSON.stringify(this.map, null, 2));
+    } catch { /* non-fatal */ }
+    return v || null;
+  }
+}
+
 class MeshMonitor {
-  constructor(dataDir, hooks) {
+  /**
+   * One monitor per gate. `id`/`name` identify the gate in events, state and
+   * recordings; `labels` is a store shared by every gate so a mesh point keeps
+   * its name whichever gate reports it.
+   */
+  constructor(dataDir, hooks, { id = 'gate', name = 'Gate', labels = null } = {}) {
     this.dataDir = dataDir;
     this.hooks = hooks;           // onState(state), onEvent(ev), onCycle(cycle)
-    this.labelsFile = path.join(dataDir, 'labels.json');
-    try { this.labels = JSON.parse(fs.readFileSync(this.labelsFile, 'utf8')); } catch { this.labels = {}; }
+    this.id = id;
+    this.name = name;
+    this.labelStore = labels || new LabelStore(dataDir);
     this.events = [];
     this.reset();
     this.status = 'idle';
@@ -92,10 +119,10 @@ class MeshMonitor {
     this.status = 'connecting';
     this.error = null;
     this.push();
-    const demo = String(conn.address || '').trim().toLowerCase() === 'demo';
+    const demo = /^demo(\d*)$/i.exec(String(conn.address || '').trim());
     try {
       this.client = demo
-        ? new MockGate({ username: conn.username, password: conn.password })
+        ? new MockGate({ username: conn.username, password: conn.password, variant: Number(demo[1] || 1) })
         : new UbusClient({ address: conn.address, username: conn.username, password: conn.password });
       await this.client.login();
       if (gen !== this.gen) return this.state();
@@ -300,7 +327,7 @@ class MeshMonitor {
       if (down) throw new Error(`Mesh “${down.config.mesh_id || '?'}” is configured on the gate but disabled.`);
       throw new Error(
         `No running 802.11s mesh interface found on this gate. Checked: ${tried || 'nothing (no interface information allowed)'}. ` +
-        'If your gate uses another name, enter it under Gate login & polling → Mesh interface.',
+        'If your gate uses another name, edit the gate and enter it under Mesh interface.',
       );
     }
     const pick = wanted ? meshes.find((m) => m.ssid === wanted) : meshes[0];
@@ -406,7 +433,7 @@ class MeshMonitor {
     this.polls++;
     this.lastPoll = now;
     this.cycleEvents = null;
-    this.hooks.onCycle({ ts: now, poll: this.polls, gate: this.gate, peers: [...this.peers.values()], events: cycleEvents });
+    this.hooks.onCycle({ ts: now, poll: this.polls, gateId: this.id, gateName: this.name, gate: this.gate, peers: [...this.peers.values()], events: cycleEvents });
     this.push();
   }
 
@@ -454,7 +481,7 @@ class MeshMonitor {
 
   newPeer(mac, now) {
     const peer = {
-      mac, ip: null, ipMatch: null, hostname: null, label: this.labels[mac] || null,
+      mac, ip: null, ipMatch: null, hostname: null, label: this.labelStore.get(mac),
       direct: true, via: null, viaIp: null, hops: 1, metric: null, plink: null,
       status: 'good', quality: null, reasons: [],
       rssi: null, rssiAvg: null, noise: null, snr: null,
@@ -669,6 +696,8 @@ class MeshMonitor {
 
   state() {
     return {
+      id: this.id,
+      name: this.name,
       ts: Date.now(),
       status: this.status,
       error: this.error,
@@ -717,17 +746,12 @@ class MeshMonitor {
     };
   }
 
-  setLabel(mac, label) {
-    const v = String(label || '').trim();
-    if (v) this.labels[mac] = v; else delete this.labels[mac];
+  /** Re-read a label from the shared store (after any gate changed it). */
+  refreshLabel(mac) {
     const peer = this.peers.get(mac);
-    if (peer) peer.label = v || null;
-    try {
-      fs.mkdirSync(this.dataDir, { recursive: true });
-      fs.writeFileSync(this.labelsFile, JSON.stringify(this.labels, null, 2));
-    } catch { /* non-fatal */ }
+    if (!peer) return;
+    peer.label = this.labelStore.get(mac);
     this.push();
-    return true;
   }
 
   // ── events ──────────────────────────────────────────────────────────────
@@ -735,6 +759,7 @@ class MeshMonitor {
     const ev = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, ts: Date.now(), kind, message, severity,
       mac: peer ? peer.mac : 'gate', ip: peer ? peer.ip : null, name: peer ? peer.label || peer.hostname : null,
+      gateId: this.id, gateName: this.name,
     };
     this.events.unshift(ev);
     if (this.events.length > 500) this.events.length = 500;
@@ -770,4 +795,4 @@ function byIp(a, b) {
   return k(a) - k(b) || a.mac.localeCompare(b.mac);
 }
 
-module.exports = { MeshMonitor, parseMpath, macNear, levelOf };
+module.exports = { MeshMonitor, LabelStore, parseMpath, macNear, levelOf };

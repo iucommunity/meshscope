@@ -2,7 +2,7 @@
 const path = require('node:path');
 const { app, BrowserWindow, dialog, ipcMain, Menu, Notification, safeStorage, session, shell } = require('electron');
 const { Settings } = require('./monitor/settings.cjs');
-const { MeshMonitor } = require('./monitor/meshmon.cjs');
+const { GateManager } = require('./monitor/gates.cjs');
 const { Recorder } = require('./monitor/recorder.cjs');
 
 const DEV = process.argv.includes('--dev');
@@ -13,7 +13,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 
 let win = null;
 let settings;
-let monitor;
+let gates;
 let recorder;
 let quitting = false;
 let lastNotify = 0;
@@ -38,7 +38,8 @@ function notify(ev) {
     const batch = pending.splice(0);
     lastNotify = Date.now();
     const first = batch[0];
-    const who = first.mac === 'gate' ? 'Mesh gate' : first.name ? `${first.name} (${first.ip ?? first.mac})` : first.ip || first.mac;
+    const point = first.mac === 'gate' ? 'Gate' : first.name ? `${first.name} (${first.ip ?? first.mac})` : first.ip || first.mac;
+    const who = first.gateName ? `${first.gateName} · ${point}` : point;
     const n = new Notification({
       title: batch.length === 1 ? who : `${batch.length} mesh link changes`,
       body: batch.length === 1 ? first.message : batch.map((e) => `${e.ip ?? e.mac} — ${e.message}`).join('\n'),
@@ -115,29 +116,29 @@ app.whenReady().then(() => {
       }
     : null;
   settings = new Settings(dir, crypto);
+  if (DEMO) settings.enableDemo();
   recorder = new Recorder(dir, (st) => send('rec:state', st));
-  monitor = new MeshMonitor(dir, {
-    onState: (s) => send('mesh:state', s),
-    onEvent: (ev) => { send('mesh:event', ev); notify(ev); recorder.logEvent(ev, monitor && monitor.gate); },
+  gates = new GateManager(dir, settings, {
+    onState: (st) => send('mesh:state', st),
+    onEvent: (ev) => { send('mesh:event', ev); notify(ev); recorder.logEvent(ev); },
     onCycle: (c) => recorder.capture(c),
   });
 
-  ipcMain.handle('mesh:state', () => monitor.state());
-  ipcMain.handle('mesh:events', () => monitor.events);
-  ipcMain.handle('mesh:connect', async (_e, conn) => {
-    const st = await monitor.connect(conn);
-    if (st.status === 'connected' && String(conn.address).trim().toLowerCase() !== 'demo') settings.rememberConn(conn);
-    else if (st.status === 'connected') settings.update({ conn });
-    return st;
-  });
-  ipcMain.handle('mesh:disconnect', () => { monitor.disconnect(); return monitor.state(); });
-  ipcMain.handle('mesh:history', (_e, mac, range) => monitor.history(mac, range));
-  ipcMain.handle('mesh:diagnostics', () => monitor.diagnostics());
-  ipcMain.handle('mesh:label', (_e, mac, label) => monitor.setLabel(mac, label));
-  ipcMain.handle('mesh:clear-events', () => { monitor.clearEvents(); return true; });
+  ipcMain.handle('mesh:state', () => gates.state());
+  ipcMain.handle('mesh:events', () => gates.events());
+  ipcMain.handle('gate:connect', (_e, id) => gates.connect(id));
+  ipcMain.handle('gate:disconnect', (_e, id) => gates.disconnect(id));
+  ipcMain.handle('gate:connect-all', () => gates.connectAll());
+  ipcMain.handle('gate:disconnect-all', () => gates.disconnectAll());
+  ipcMain.handle('gate:save', (_e, gate) => gates.saveGate(gate));
+  ipcMain.handle('gate:remove', (_e, id) => gates.removeGate(id));
+  ipcMain.handle('gate:order', (_e, ids) => gates.orderGates(ids));
+  ipcMain.handle('mesh:history', (_e, gateId, mac, range) => gates.history(gateId, mac, range));
+  ipcMain.handle('mesh:diagnostics', (_e, gateId) => gates.diagnostics(gateId));
+  ipcMain.handle('mesh:label', (_e, mac, label) => gates.setLabel(mac, label));
+  ipcMain.handle('mesh:clear-events', () => { gates.clearEvents(); return true; });
   ipcMain.handle('settings:get', () => ({ settings: settings.get(), dataDir: dir, version: app.getVersion(), encrypted: !!crypto }));
   ipcMain.handle('settings:update', (_e, patch) => settings.update(patch));
-  ipcMain.handle('settings:forget-recent', (_e, address, meshId) => settings.forgetRecent(address, meshId));
   ipcMain.handle('app:theme', (_e, theme) => {
     if (win && process.platform !== 'darwin') win.setTitleBarOverlay(OVERLAY[theme === 'light' ? 'light' : 'dark']);
     if (theme !== settings.get().theme) settings.update({ theme });
@@ -156,9 +157,7 @@ app.whenReady().then(() => {
 
   createWindow();
 
-  const s = settings.get();
-  if (DEMO) monitor.connect({ address: 'demo', meshId: 'HaLowMesh', meshKey: 'halow1234', username: 'root', password: 'heltec.org', pollSec: 2 });
-  else if (s.autoConnect && s.conn.address) monitor.connect(s.conn);
+  gates.connectAll(true);   // gates marked "connect on launch" (and the demo gates)
 
   const capture = process.argv.find((a) => a.startsWith('--capture='));
   if (capture) captureViews(capture.slice('--capture='.length));
@@ -220,23 +219,34 @@ async function captureViews(dir) {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const js = (code) => win.webContents.executeJavaScript(code);
   const shot = async (name) => fs.writeFileSync(path.join(dir, `${name}.png`), (await win.webContents.capturePage()).toPNG());
+  const esc = () => js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
   fs.mkdirSync(dir, { recursive: true });
   // A capture window is often behind other windows; don't let Chromium pause its animations.
   win.webContents.setBackgroundThrottling(false);
   await wait(Number(process.env.CAPTURE_WARMUP || 15000));
-  await shot('main');
+  await js(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('All gates'))?.click()`);
+  await wait(1500);
+  await shot('all-gates');
+  await js(`document.querySelector('[data-gate]')?.click()`);
+  await wait(1500);
+  await shot('gate');
   await js(`document.querySelector('[data-peer]')?.click()`);
   await wait(3000);
   await shot('drawer');
-  await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+  await esc();
   await wait(800);
   await js(`document.querySelector('[data-diag]')?.click()`);
-  await wait(1500);
+  await wait(1800);
   await shot('diagnostics');
-  await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+  await esc();
+  await wait(600);
+  await js(`document.querySelector('[data-add-gate]')?.click()`);
+  await wait(1000);
+  await shot('editor');
+  await esc();
   await wait(600);
   await js(`document.querySelector('button[title^="Record every"]')?.click()`);
-  await wait(7000);
+  await wait(6000);
   await shot('recording');
   await recorder.stop();
   recorder.discard();
@@ -244,11 +254,11 @@ async function captureViews(dir) {
   await wait(800);
   await shot('light');
   await js(`document.documentElement.dataset.theme='dark'`);
-  monitor.disconnect();
-  await wait(1200);
+  gates.disconnectAll();
+  await wait(1500);
   await shot('disconnected');
   app.quit();
 }
 
-app.on('before-quit', () => { if (monitor) monitor.disconnect(true); });
+app.on('before-quit', () => { if (gates) gates.stopAll(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

@@ -82,6 +82,9 @@ export interface Summary {
 }
 
 export interface MeshState {
+  id: string;
+  name: string;
+  config: GateConfig;
   ts: number;
   status: ConnStatus;
   error: string | null;
@@ -94,8 +97,16 @@ export interface MeshState {
   peers: Peer[];
 }
 
+/** Every saved gate, connected or not, in display order. */
+export interface AppState {
+  ts: number;
+  gates: MeshState[];
+}
+
 export interface MeshEvent {
   id: string;
+  gateId: string;
+  gateName: string;
   ts: number;
   mac: string;
   ip: string | null;
@@ -121,7 +132,9 @@ export interface Sample {
   fail: number | null;
 }
 
-export interface Conn {
+export interface GateConfig {
+  id?: string;
+  name: string;
   address: string;
   meshId: string;
   meshKey: string;
@@ -129,16 +142,15 @@ export interface Conn {
   password: string;
   iface?: string;
   pollSec: number;
+  autoConnect: boolean;
+  demo?: boolean;
 }
 
 export interface Settings {
-  conn: Conn;
-  remember: boolean;
-  autoConnect: boolean;
+  gates: GateConfig[];
   notifications: boolean;
   recordCombined: boolean;
   theme: 'dark' | 'light';
-  recent: (Conn & { usedAt: number })[];
 }
 
 export interface Diagnostics {
@@ -158,7 +170,8 @@ export interface RecState {
   rows: number;
   cycles: number;
   nodes: number;
-  pending: { startedAt: number; stoppedAt: number; rows: number; points: number; defaultName: string } | null;
+  gates: number;
+  pending: { startedAt: number; stoppedAt: number; rows: number; points: number; gates: number; defaultName: string } | null;
 }
 
 export interface RecSaveResult {
@@ -167,26 +180,31 @@ export interface RecSaveResult {
   rows?: number;
   files?: number;
   points?: number;
+  gates?: number;
   events?: number;
   error?: string;
   state: RecState;
 }
 
 export interface MeshApi {
-  state(): Promise<MeshState>;
+  state(): Promise<AppState>;
   events(): Promise<MeshEvent[]>;
-  connect(conn: Conn): Promise<MeshState>;
-  disconnect(): Promise<MeshState>;
-  history(mac: string, range: Range): Promise<Sample[]>;
-  diagnostics(): Promise<Diagnostics>;
+  connect(gateId: string): Promise<MeshState>;
+  disconnect(gateId: string): Promise<AppState>;
+  connectAll(): Promise<AppState>;
+  disconnectAll(): Promise<AppState>;
+  saveGate(gate: GateConfig): Promise<GateConfig>;
+  removeGate(gateId: string): Promise<AppState>;
+  orderGates(ids: string[]): Promise<AppState>;
+  history(gateId: string, mac: string, range: Range): Promise<Sample[]>;
+  diagnostics(gateId: string): Promise<Diagnostics>;
   setLabel(mac: string, label: string): Promise<boolean>;
   clearEvents(): Promise<boolean>;
   getSettings(): Promise<{ settings: Settings; dataDir: string; version: string; encrypted: boolean }>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
-  forgetRecent(address: string, meshId: string): Promise<Settings>;
   setTheme(t: 'dark' | 'light'): Promise<boolean>;
   openDataDir(): Promise<void>;
-  onState(fn: (s: MeshState) => void): () => void;
+  onState(fn: (s: AppState) => void): () => void;
   onEvent(fn: (e: MeshEvent) => void): () => void;
   recState(): Promise<RecState>;
   recStart(): Promise<RecState>;

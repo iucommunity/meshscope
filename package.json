@@ -69,6 +69,7 @@
     "portable": {
       "artifactName": "MeshScope-Portable-${version}.exe"
     },
-    "publish": null
+    "publish": null,
+    "electronDist": "node_modules/electron/dist"
   }
 }

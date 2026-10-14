@@ -41,7 +41,10 @@ function LabelEditor({ peer }: { peer: Peer }) {
 }
 
 export function PeerDrawer() {
-  const { selected: peer, select, state } = useMesh();
+  const { selected, select, gates } = useMesh();
+  const peer = selected?.peer ?? null;
+  const owner = selected?.gate ?? null;
+  const gateId = owner?.id;
   const [range, setRange] = useState<Range>('15m');
   const [hist, setHist] = useState<Sample[]>([]);
   const [copied, setCopied] = useState(false);
@@ -50,11 +53,12 @@ export function PeerDrawer() {
   useEffect(() => {
     if (!mac) return;
     let alive = true;
-    const load = () => window.mesh.history(mac, range).then((h) => alive && setHist(h));
+    if (!gateId) return;
+    const load = () => window.mesh.history(gateId, mac, range).then((h) => alive && setHist(h));
     load();
     const t = setInterval(load, 2000);
     return () => { alive = false; clearInterval(t); };
-  }, [mac, range]);
+  }, [gateId, mac, range]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && select(null);
@@ -90,6 +94,9 @@ export function PeerDrawer() {
                   <div className="flex items-center gap-2">
                     <StatusBadge status={peer.status} />
                     <span className="text-[11px] text-ink-3">since {ago(peer.lastChange)}</span>
+                    {gates.length > 1 && owner && (
+                      <span className="ml-1 rounded-md bg-panel-2 px-1.5 py-0.5 text-[11px] font-medium text-ink-2 shadow-[inset_0_0_0_1px_var(--line)]">{owner.name}</span>
+                    )}
                   </div>
                   <div className="mono mt-2 text-[28px] font-semibold leading-none tracking-tight">{peer.ip ?? '—'}</div>
                   <div className="mt-2"><LabelEditor peer={peer} /></div>
@@ -181,7 +188,7 @@ export function PeerDrawer() {
                   ))}
                 </div>
                 <div className="mt-3 border-t border-line pt-3 text-[11px] text-ink-3">
-                  Reported by gate <span className="mono text-ink-2">{state?.gate?.address}</span> on <span className="mono text-ink-2">{state?.gate?.device}</span>.
+                  Reported by {gates.length > 1 && <span className="font-medium text-ink-2">{owner?.name} · </span>}gate <span className="mono text-ink-2">{owner?.gate?.address}</span> on <span className="mono text-ink-2">{owner?.gate?.device}</span>{owner?.gate?.meshId ? <> · mesh <span className="text-ink-2">{owner.gate.meshId}</span></> : null}.
                 </div>
               </div>
             </div>

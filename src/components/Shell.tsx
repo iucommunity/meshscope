@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Moon, Settings2, Sun, X, FolderOpen } from 'lucide-react';
-import { useMesh, type MotionPref } from '../hooks/useMesh';
+import { isLive, useMesh, type MotionPref } from '../hooks/useMesh';
 import { Logo } from './Art';
 import { RecordControl } from './RecordControl';
 import { Segmented, Toggle, spring } from './ui';
@@ -9,31 +9,27 @@ import { SEVERITY } from '../lib/status';
 import { ago } from '../lib/format';
 
 function ConnChip() {
-  const { state } = useMesh();
-  if (!state) return null;
-  const { status, gate, summary, conn } = state;
-  const tone =
-    status === 'connected' ? 'var(--good)' : status === 'reconnecting' || status === 'connecting' ? 'var(--warn)' : status === 'error' ? 'var(--crit)' : 'var(--ink-3)';
-  const text =
-    status === 'connected' && gate
-      ? <>
-          <span className="font-semibold text-ink">{gate.meshId}</span>
-          <span className="text-ink-3">on</span>
-          <span className="mono text-ink-2">{gate.address}</span>
-          <span className="text-ink-3">·</span>
-          <span className="tnum text-ink-2">{summary.online} point{summary.online === 1 ? '' : 's'}</span>
-        </>
-      : status === 'connecting' ? <span className="text-ink-2">Connecting to <span className="mono">{conn?.address}</span>…</span>
-      : status === 'reconnecting' ? <span className="text-ink-2">Gate unreachable — retrying…</span>
-      : status === 'error' ? <span className="text-crit-ink">Connection failed</span>
-      : <span className="text-ink-3">Not connected to a gate</span>;
+  const { gates, current } = useMesh();
+  if (!gates.length) return <div className="no-drag flex h-8 items-center rounded-full border border-line bg-panel/70 px-3 text-xs text-ink-3">No gates yet</div>;
+  const scope = current ? [current] : gates;
+  const live = scope.filter(isLive);
+  const busy = scope.some((g) => g.status === 'connecting' || g.status === 'reconnecting');
+  const failed = scope.some((g) => g.status === 'error');
+  const points = live.reduce((n, g) => n + g.summary.online, 0);
+  const tone = live.length && !busy && !failed ? 'var(--good)' : busy ? 'var(--warn)' : failed ? 'var(--crit)' : live.length ? 'var(--good)' : 'var(--ink-3)';
+  const text = current
+    ? (isLive(current) && current.gate
+      ? <><span className="font-semibold text-ink">{current.name}</span><span className="text-ink-3">·</span><span className="text-ink-2">{current.gate.meshId}</span><span className="text-ink-3">on</span><span className="mono text-ink-2">{current.gate.address}</span></>
+      : <><span className="font-semibold text-ink">{current.name}</span><span className="text-ink-3">· {current.status === 'connecting' ? 'connecting…' : current.status === 'error' ? 'connection failed' : 'not connected'}</span></>)
+    : <><span className="font-semibold text-ink">{live.length} of {gates.length}</span><span className="text-ink-2">gate{gates.length === 1 ? '' : 's'} connected</span></>;
   return (
     <motion.div layout transition={spring} className="no-drag flex h-8 items-center gap-2 rounded-full border border-line bg-panel/70 px-3 text-xs">
       <span className="relative flex h-2 w-2">
-        {status === 'connected' && <span className="pulse-ring absolute inset-0 rounded-full" style={{ background: tone }} />}
-        <span className={`relative h-2 w-2 rounded-full ${status === 'reconnecting' || status === 'connecting' ? 'blink' : ''}`} style={{ background: tone }} />
+        {live.length > 0 && !busy && <span className="pulse-ring absolute inset-0 rounded-full" style={{ background: tone }} />}
+        <span className={`relative h-2 w-2 rounded-full ${busy ? 'blink' : ''}`} style={{ background: tone }} />
       </span>
       {text}
+      {live.length > 0 && <><span className="text-ink-3">·</span><span className="tnum text-ink-2">{points} point{points === 1 ? '' : 's'}</span></>}
     </motion.div>
   );
 }
@@ -83,10 +79,6 @@ function PrefsMenu() {
                 <div className="flex items-center gap-3 text-xs">
                   <span className="flex-1 text-ink-2">Combined CSV in recordings<div className="text-[11px] text-ink-3">Also save all-points.csv beside the per-point files</div></span>
                   <Toggle checked={settings.recordCombined} onChange={(v) => update({ recordCombined: v })} />
-                </div>
-                <div className="flex items-center gap-3 text-xs">
-                  <span className="flex-1 text-ink-2">Connect on launch<div className="text-[11px] text-ink-3">Reconnect to the last gate automatically</div></span>
-                  <Toggle checked={settings.autoConnect} onChange={(v) => update({ autoConnect: v })} />
                 </div>
               </div>
             )}
@@ -148,7 +140,7 @@ export function Toasts() {
               exit={{ opacity: 0, x: 40, scale: 0.95, transition: { duration: 0.2 } }}
               transition={spring}
               className="panel pointer-events-auto relative flex cursor-pointer items-start gap-3 overflow-hidden p-3.5 pr-9"
-              onClick={() => e.mac !== 'gate' && select(e.mac)}
+              onClick={() => e.mac !== 'gate' && select(e.gateId, e.mac)}
             >
               <span className="absolute inset-y-0 left-0 w-[3px]" style={{ background: s.color }} />
               <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg" style={{ color: s.color, background: `color-mix(in oklab, ${s.color} 14%, transparent)` }}>
@@ -156,8 +148,9 @@ export function Toasts() {
               </span>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 text-[13px] font-semibold">
-                  <span className="mono">{e.mac === 'gate' ? 'Mesh gate' : e.ip ?? e.mac}</span>
-                  {e.name && <span className="truncate font-normal text-ink-3">{e.name}</span>}
+                  <span className="mono">{e.mac === 'gate' ? 'Gate' : e.ip ?? e.mac}</span>
+                  <span className="truncate font-normal text-ink-3">{e.gateName}</span>
+                  {e.name && <span className="truncate font-normal text-ink-3">· {e.name}</span>}
                 </div>
                 <div className="mt-0.5 text-xs text-ink-2">{e.message}</div>
                 <div className="mt-1 text-[10px] text-ink-3">{ago(e.ts)}</div>

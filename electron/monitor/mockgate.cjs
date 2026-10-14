@@ -4,7 +4,9 @@
  * same shapes, as real OpenWrt firmware (`iwinfo`, `luci-rpc`, `uci`,
  * `system`, `file exec`). Demo mode runs the real parsing path against it.
  *
- * Mesh ID "HaLowMesh", passphrase "halow1234", admin root / heltec.org.
+ * Admin root / heltec.org. Address "demo" is mesh "HaLowMesh" (passphrase
+ * "halow1234"); "demo2" is a second site, mesh "FarmMesh" ("farm5678"), so
+ * several gates can be monitored side by side.
  */
 const MESH_ID = 'HaLowMesh';
 // Functions a LuCI admin session is not granted (see rpcd acl.d); the real HT-H7608 refuses these too.
@@ -27,6 +29,22 @@ const SPEC = [
   [74, 'yard-weather', 4, -70, 0.1, null, 2],
   [133, 'perimeter-e', 7, -73, 0.15, null, 1],
 ];
+
+// A second demo site: a farm mesh on its own subnet with its own devices.
+const SPEC2 = [
+  [21, 'barn-main', null, -57, 0.0, null, 4],
+  [22, 'barn-cam', null, -64, 0.04, null, 4],
+  [31, 'feed-silo-1', null, -70, 0.08, null, 2],
+  [32, 'feed-silo-2', null, -75, 0.15, null, 2],
+  [41, 'water-pump', null, -61, 0.02, null, 4],
+  [51, 'gate-sensor', null, -79, 0.3, [300, 50], 1],
+  [42, 'irrigation-n', 4, -68, 0.06, null, 2],
+];
+
+const VARIANTS = {
+  1: { meshId: 'HaLowMesh', meshKey: 'halow1234', subnet: '192.168.100', spec: SPEC, macByte: 0x20, gateMac: '9c:65:f9:10:00:01', hostname: this.hostname, seed: 11 },
+  2: { meshId: 'FarmMesh', meshKey: 'farm5678', subnet: '192.168.110', spec: SPEC2, macByte: 0x60, gateMac: '9c:65:f9:10:00:02', hostname: 'HT-H7608-farm', seed: 29 },
+};
 
 // HaLow MCS 0–7 PHY rate (kbit/s) at 1 MHz, 1 SS, long GI; scales ~×2.2 per bandwidth step.
 const MCS_1MHZ = [300, 600, 900, 1200, 1800, 2400, 2700, 3000];
@@ -52,25 +70,31 @@ class MockGate {
    * V1.1: mesh0). `ifnameInConfig: false` leaves it out of the wireless config,
    * like firmware that lets netifd pick the name.
    */
-  constructor({ username, password, meshIf = 'wlan0', apIf = 'phy0-ap0', ifnameInConfig = true } = {}) {
+  constructor({ username, password, meshIf = 'wlan0', apIf = 'phy0-ap0', ifnameInConfig = true, variant = 1 } = {}) {
+    const v = VARIANTS[variant] || { ...VARIANTS[1], meshId: `HaLowMesh${variant}`, subnet: `192.168.${100 + variant * 10}`, macByte: 0x20 + variant * 0x10, gateMac: `9c:65:f9:10:00:${String(variant).padStart(2, '0')}`, seed: 11 + variant };
+    this.variant = variant;
+    this.meshId = v.meshId;
+    this.meshKey = v.meshKey;
+    this.gateMac = v.gateMac;
+    this.hostname = v.hostname || `HT-H7608-${variant}`;
     this.meshIf = meshIf;
     this.apIf = apIf;
     this.ifnameInConfig = ifnameInConfig;
-    this.base = 'demo://simulated-gate';
+    this.base = variant === 1 ? 'demo://simulated-gate' : `demo://simulated-gate-${variant}`;
     this.username = username;
     this.password = password;
-    this.rand = rng(11);
+    this.rand = rng(v.seed);
     this.t0 = Date.now() / 1000;
     this.log = [];
     this.unavailable = new Set();
-    this.peers = SPEC.map(([suffix, host, via, rssi, flaky, outage, bw], i) => {
+    this.peers = v.spec.map(([suffix, host, via, rssi, flaky, outage, bw], i) => {
       const hex = (n) => n.toString(16).padStart(2, '0');
-      const mac = `9c:65:f9:${hex(0x20 + i)}:${hex((suffix * 13) % 256)}:${hex(suffix)}`;
+      const mac = `9c:65:f9:${hex(v.macByte + i)}:${hex((suffix * 13) % 256)}:${hex(suffix)}`;
       return {
         i, suffix, host, via, rssi, flaky, outage, bw, mac,
         // Two points lease their IP on a bridge MAC (locally-administered bit set) — like real mesh points often do.
         leaseMac: i === 3 || i === 9 ? `${hex(0x9c | 0x02)}${mac.slice(2)}` : mac,
-        ip: `192.168.100.${suffix}`,
+        ip: `${v.subnet}.${suffix}`,
         c: { txp: 0, rxp: 0, txb: 0, rxb: 0, retries: 0, failed: 0 },
         born: this.t0 - 3600 * (2 + i),
         phase: i * 1.37,
@@ -156,7 +180,7 @@ class MockGate {
             config: { type: 'morse', channel: '28', bw: '4', country: 'US' },
             interfaces: [{
               section: 'mesh0', ifname: this.meshIf, vlans: [], stations: [],
-              config: { mode: 'mesh', mesh_id: MESH_ID, encryption: 'sae', key: MESH_KEY, network: ['lan'], mesh_fwding: '1' },
+              config: { mode: 'mesh', mesh_id: this.meshId, encryption: 'sae', key: this.meshKey, network: ['lan'], mesh_fwding: '1' },
               iwinfo: this.answer('iwinfo.info', { device: this.meshIf }),
             }],
           },
@@ -173,7 +197,7 @@ class MockGate {
       case 'iwinfo.info':
         if (args.device === this.meshIf) {
           return {
-            phy: 'phy1', ssid: MESH_ID, bssid: GATE_MAC.toUpperCase(), country: 'US', mode: 'Mesh Point',
+            phy: 'phy1', ssid: this.meshId, bssid: this.gateMac.toUpperCase(), country: 'US', mode: 'Mesh Point',
             channel: 28, center_chan1: 28, frequency: 916, frequency_offset: 500, txpower: 27, quality: 70, quality_max: 70,
             signal: 0, noise: -95 + Math.round(this.gauss()), bitrate: 0,
             encryption: { enabled: true, description: 'WPA3 SAE (CCMP)', wpa: [3], authentication: ['sae'], ciphers: ['ccmp'] },
@@ -207,7 +231,7 @@ class MockGate {
           return {
             values: {
               radio1: { '.type': 'wifi-device', '.name': 'radio1', type: 'morse', channel: '28', bw: '4', country: 'US' },
-              mesh0: { '.type': 'wifi-iface', '.name': 'mesh0', device: 'radio1', mode: 'mesh', mesh_id: MESH_ID, encryption: 'sae', key: MESH_KEY, network: 'lan', ifname: this.meshIf, mesh_fwding: '1', mesh_rssi_threshold: '-85', ...(this.ifnameInConfig ? {} : { ifname: undefined }) },
+              mesh0: { '.type': 'wifi-iface', '.name': 'mesh0', device: 'radio1', mode: 'mesh', mesh_id: this.meshId, encryption: 'sae', key: this.meshKey, network: 'lan', ifname: this.meshIf, mesh_fwding: '1', mesh_rssi_threshold: '-85', ...(this.ifnameInConfig ? {} : { ifname: undefined }) },
               ap2g: { '.type': 'wifi-iface', '.name': 'ap2g', device: 'radio0', mode: 'ap', ssid: 'HT-H7608-2G', encryption: 'psk2', key: 'heltec.org' },
             },
           };
